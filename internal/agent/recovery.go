@@ -56,6 +56,9 @@ type peerCycle struct {
 	// stalledTarget selects the forced fallback a stalled resync target
 	// needs (drbd.Driver.CycleStalledTargetConnection).
 	stalledTarget bool
+	// pausedLink marks a paused link cycled to release a stalled resync
+	// (pausedResyncPeers); its log and event wording differ.
+	pausedLink bool
 }
 
 // planSplitBrain decides what one pass does about a split-brain, seen
@@ -165,8 +168,15 @@ func (r *VolumeReconciler) runStuckResync(ctx context.Context, vol *miroirv1alph
 
 	log := ctrl.LoggerFrom(ctx)
 	for _, c := range cycles {
-		log.Info("cycling peer connection to re-run the sync handshake (resync never settled, no resync running)",
-			"volume", vol.Name, "peerNodeID", c.peerID, "outOfSyncKiB", st.OutOfSyncKiB)
+		reason := "DRBD left the resync toward peer node %d unsettled with no resync running; cycled the connection so the handshake resolves it"
+		if c.pausedLink {
+			log.Info("cycling paused peer connection to release a stalled resync (no progress toward this leg)",
+				"volume", vol.Name, "peerNodeID", c.peerID, "syncTargetOutOfSyncKiB", st.SyncTargetOutOfSyncKiB)
+			reason = "the resync toward this leg made no progress behind a paused resync with peer node %d; cycled that connection to release it"
+		} else {
+			log.Info("cycling peer connection to re-run the sync handshake (resync never settled, no resync running)",
+				"volume", vol.Name, "peerNodeID", c.peerID, "outOfSyncKiB", st.OutOfSyncKiB)
+		}
 		cycle := r.DRBD.CyclePeerConnection
 		if c.stalledTarget {
 			cycle = r.DRBD.CycleStalledTargetConnection
@@ -176,8 +186,7 @@ func (r *VolumeReconciler) runStuckResync(ctx context.Context, vol *miroirv1alph
 			continue
 		}
 		if r.Recorder != nil {
-			r.Recorder.Eventf(vol, nil, corev1.EventTypeWarning, "StuckResyncRecovered", "CycleConnection",
-				"DRBD left the resync toward peer node %d unsettled with no resync running; cycled the connection so the handshake resolves it", c.peerID)
+			r.Recorder.Eventf(vol, nil, corev1.EventTypeWarning, "StuckResyncRecovered", "CycleConnection", reason, c.peerID)
 		}
 	}
 	return active
@@ -235,6 +244,17 @@ func peerReportedSplitBrain(vol *miroirv1alpha1.MiroirVolume, self string) bool 
 //     live resync's source side, so the proof is the peer's status slot
 //     (mutualSourcePeers, mutualSourceProbes), and one leg of the pair
 //     acts (lowerNodeID).
+//   - A multi-source resync stalled behind a paused link
+//     (LINBIT/drbd#149): this Inconsistent leg is the SyncTarget of one
+//     peer and holds a paused resync toward another, and the active
+//     resync stops waiting on sectors the paused link holds. The paused
+//     peer is another Inconsistent target (issue #693: two legs began an
+//     equal-UUID reconcile before the source joined), where cycling the
+//     source link re-forms the stall and cycling the paused link frees
+//     it, or a second UpToDate source. Every multi-source resync wears
+//     this shape until the active resync ends, so the trigger is the
+//     resync toward this leg making no progress for
+//     pausedResyncStallWindow (pausedResyncPeers).
 //
 // None drains in place: the kernel only reconciles a dirty bitmap on a
 // connection transition (its missed-end-of-resync rescue runs at connect),
@@ -269,6 +289,8 @@ func planStuckResync(vol *miroirv1alpha1.MiroirVolume, node string, st drbd.Stat
 	}
 	mutual := mutualSourcePeers(vol, node, st)
 	peers = mergePeers(peers, mutual)
+	paused := pausedResyncPeers(vol, node, st)
+	peers = mergePeers(peers, paused)
 	// A diskless leg holds no bitmap, so it can never be the stranded
 	// side; whatever it sees is a diskful pair's business to resolve.
 	if localDiskless || len(peers) == 0 {
@@ -277,11 +299,22 @@ func planStuckResync(vol *miroirv1alpha1.MiroirVolume, node string, st drbd.Stat
 		// kernel event re-breaks the fingerprint for.
 		return len(st.UnsettledResyncPeers) > 0, nil, nil
 	}
-	key := stuckPeerKey(peers, mutual)
+	key := stuckPeerKey(peers, mutual, paused)
 	if mark == nil || mark.peers != key {
-		return true, nil, &stuckMark{since: now, peers: key, probes: observeProbes(vol, mutual, nil)}
+		next = &stuckMark{since: now, peers: key, probes: observeProbes(vol, mutual, nil)}
+		if len(paused) > 0 {
+			next.progressKiB, next.progressAt = st.SyncTargetOutOfSyncKiB, now
+		}
+		return true, nil, next
 	}
 	next = &stuckMark{since: mark.since, peers: key, probes: observeProbes(vol, mutual, mark.probes)}
+	if len(paused) > 0 {
+		next.progressKiB, next.progressAt = mark.progressKiB, mark.progressAt
+		if st.SyncTargetOutOfSyncKiB < mark.progressKiB {
+			next.progressKiB, next.progressAt = st.SyncTargetOutOfSyncKiB, now
+		}
+	}
+	pausedStalled := now.Sub(next.progressAt) >= pausedResyncStallWindow
 	if now.Sub(mark.since) < drbdPollInterval {
 		return true, nil, next
 	}
@@ -293,10 +326,16 @@ func planStuckResync(vol *miroirv1alpha1.MiroirVolume, node string, st drbd.Stat
 			}
 			next.probes[peerID] = slotProbe{stamp: probe.stamp}
 		}
-		cycle = append(cycle, peerCycle{peerID: peerID, stalledTarget: stalled[peerID]})
+		if paused[peerID] && !pausedStalled {
+			continue
+		}
+		cycle = append(cycle, peerCycle{peerID: peerID, stalledTarget: stalled[peerID], pausedLink: paused[peerID]})
 	}
 	if len(cycle) > 0 {
 		next.since = now
+	}
+	if len(paused) > 0 && pausedStalled {
+		next.progressAt = now
 	}
 	return true, cycle, next
 }
@@ -328,6 +367,36 @@ func mutualSourcePeers(vol *miroirv1alpha1.MiroirVolume, node string, st drbd.St
 	}
 	return peers
 }
+
+// pausedResyncPeers returns the PausedResyncPeers this leg acts on: none
+// unless the resync toward it still has data to fetch. A paused link
+// between two Inconsistent legs is seen from both ends, so only the leg
+// with the lower node id takes it; an UpToDate paused peer never wears
+// the signature itself, so this leg takes it whatever the ids.
+func pausedResyncPeers(vol *miroirv1alpha1.MiroirVolume, node string, st drbd.Status) map[int32]bool {
+	if st.SyncTargetOutOfSyncKiB == 0 {
+		return nil
+	}
+	var peers map[int32]bool
+	for peerID := range st.PausedResyncPeers {
+		if st.PeerDiskState[peerID] == drbd.DiskInconsistent && !lowerNodeID(vol, node, peerID) {
+			continue
+		}
+		if peers == nil {
+			peers = map[int32]bool{}
+		}
+		peers[peerID] = true
+	}
+	return peers
+}
+
+// pausedResyncStallWindow is how long the resync toward a leg holding a
+// paused resync must go without lowering its out-of-sync count before the
+// paused link is cycled. Only a decrease counts as progress: a writer
+// grows the count of a stalled resync too (reported on LINBIT/drbd#149).
+// It is longer than drbdPollInterval because a false positive cycles a
+// link of a healthy resync.
+const pausedResyncStallWindow = 2 * time.Minute
 
 // mutualSourceProbes is how many later LastProbedAt stamps this leg must
 // see on a mutualSourcePeers candidate's slot, still UpToDate, past the
@@ -409,14 +478,20 @@ type stuckMark struct {
 	// probes holds a slotProbe per mutualSourcePeers candidate; nil
 	// without one.
 	probes map[int32]slotProbe
+	// progressKiB is the lowest SyncTargetOutOfSyncKiB seen and progressAt
+	// when it last fell: the stall clock for pausedResyncPeers. Zero
+	// without a paused candidate.
+	progressKiB int64
+	progressAt  time.Time
 }
 
 // stuckPeerKey renders a candidate set in a stable form for stuckMark.
-// mutual, the candidates among peers that are there as a mutual source, is
-// part of the key: a peer that moves from another signature to that one
-// must not ride the clock the first armed.
-func stuckPeerKey(peers, mutual map[int32]bool) string {
-	return fmt.Sprint(slices.Sorted(maps.Keys(peers)), slices.Sorted(maps.Keys(mutual)))
+// mutual and paused, the candidates among peers that are there as a
+// mutual source or a paused link, are part of the key: a peer that moves
+// from another signature to one of those must not ride the clock the
+// first armed.
+func stuckPeerKey(peers, mutual, paused map[int32]bool) string {
+	return fmt.Sprint(slices.Sorted(maps.Keys(peers)), slices.Sorted(maps.Keys(mutual)), slices.Sorted(maps.Keys(paused)))
 }
 
 // staleBitmapActionable reports whether the stale-bitmap candidates in

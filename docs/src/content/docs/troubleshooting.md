@@ -98,6 +98,32 @@ title: Troubleshooting
   leg waits for two new publications of that slot. By hand,
   `drbdsetup disconnect <res> <peer-node-id>` followed by
   `drbdsetup connect <res> <peer-node-id>` on either leg clears it.
+- **A resync frozen behind a paused resync**: an Inconsistent leg is
+  `SyncTarget` of one peer, its `done:` stops moving, and it holds a
+  `PausedSyncS`/`PausedSyncT` resync toward another peer. A volume in
+  its first resync stays `Creating`, and the pod fails
+  `NodeStageVolume` with `is Inconsistent on node ... (want UpToDate)`.
+  DRBD 9.3.4 and 9.3.5-rc.1 can stall the active resync on sectors the
+  paused link holds
+  ([LINBIT/drbd#149](https://github.com/LINBIT/drbd/issues/149)).
+  In issue [#693](https://github.com/home-operations/miroir/issues/693)
+  the paused link joined the two Inconsistent legs of a three-replica
+  restore. Every multi-source resync passes through this shape, so the
+  agent waits until the resync toward the leg has not shrunk for two
+  minutes, then cycles the paused link and emits
+  `StuckResyncRecovered`. Between two Inconsistent legs, the one with
+  the lower DRBD node id acts. By hand, on the stalled leg,
+  `drbdsetup disconnect <res> <paused-peer-node-id>` releases it.
+  Cycling the link to the active source does not.
+- **A restored replicated volume resyncs although its legs were cut
+  behind one write barrier**: a leg snapshot taken while any node is
+  Primary carries DRBD metadata flagged as in use by a Primary (and a
+  crashed Primary on the Primary's own leg). The clone's first attach
+  treats that as a crash: `drbdmeta apply-al` marks the activity log's
+  hot extents out of sync toward every peer, and the crashed-Primary
+  leg becomes the sync source. Expect a resync of a few 4 MiB extents
+  per leg. It is DRBD's crash-safety rule and is left in place. Staging
+  kopiur backups unreplicated (below) avoids it.
 - **Resync activity on every kopiur backup**: kopiur's staged PVC
   inherits the source PVC's StorageClass, so a replicated volume gets
   a replicated (and therefore syncing) staging volume once per backup

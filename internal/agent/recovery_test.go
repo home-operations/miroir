@@ -82,14 +82,14 @@ func TestPlanRecovery(t *testing.T) {
 		for _, p := range peers {
 			set[p] = true
 		}
-		return &stuckMark{since: since, peers: stuckPeerKey(set, nil)}
+		return &stuckMark{since: since, peers: stuckPeerKey(set, nil, nil)}
 	}
 	// armedMutual is a clock armed on one mutual-source candidate, with the
 	// peer slot stamp it last saw and the publications counted so far.
 	armedMutual := func(since time.Time, peer int32, stamp time.Time, advances int) *stuckMark {
 		set := map[int32]bool{peer: true}
 		return &stuckMark{
-			since: since, peers: stuckPeerKey(set, set),
+			since: since, peers: stuckPeerKey(set, set, nil),
 			probes: map[int32]slotProbe{peer: {stamp: stamp, advances: advances}},
 		}
 	}
@@ -103,6 +103,24 @@ func TestPlanRecovery(t *testing.T) {
 		return func(st *drbd.Status) { st.SyncSourcePeers = map[int32]bool{peer: true} }
 	}
 	probe0, probe1, probe2 := now.Add(-2*time.Minute), now.Add(-20*time.Second), now
+	// armedPaused is a clock armed on paused link 1, with the resync
+	// progress it last saw.
+	armedPaused := func(since, progressAt time.Time, kib int64) *stuckMark {
+		set := map[int32]bool{1: true}
+		return &stuckMark{since: since, peers: stuckPeerKey(set, nil, set), progressKiB: kib, progressAt: progressAt}
+	}
+	// pausedBehind is node-a Inconsistent, SyncTarget of peer 2 with kib
+	// left to fetch, holding a paused resync toward Inconsistent peer 1.
+	pausedBehind := func(kib int64) func(*drbd.Status) {
+		return func(st *drbd.Status) {
+			st.DiskState = drbd.DiskInconsistent
+			st.Resyncing = true
+			st.PausedResyncPeers = map[int32]bool{1: true}
+			st.PeerDiskState = map[int32]string{1: drbd.DiskInconsistent, 2: drbd.DiskUpToDate}
+			st.SyncTargetOutOfSyncKiB = kib
+		}
+	}
+	stalledFor := now.Add(-pausedResyncStallWindow - time.Second)
 
 	cases := []struct {
 		name string
@@ -372,6 +390,82 @@ func TestPlanRecovery(t *testing.T) {
 			name:  "a sync source toward a peer with no status slot is left alone",
 			st:    syncSource(1),
 			clock: recoveryClock{stuck: armedMutual(pastFloor, 1, probe1, 1)},
+		},
+		{
+			name:      "a paused link behind a running resync only arms the clock",
+			st:        pausedBehind(32256),
+			want:      recoveryPlan{active: true},
+			wantClock: recoveryClock{stuck: armedPaused(now, now, 32256)},
+		},
+		{
+			name:      "a paused link behind a resync stalled for less than the window waits",
+			st:        pausedBehind(32256),
+			clock:     recoveryClock{stuck: armedPaused(pastFloor, pastFloor, 32256)},
+			want:      recoveryPlan{active: true},
+			wantClock: recoveryClock{stuck: armedPaused(pastFloor, pastFloor, 32256)},
+		},
+		{
+			name:      "progress toward this leg restarts the stall clock",
+			st:        pausedBehind(16000),
+			clock:     recoveryClock{stuck: armedPaused(stalledFor, stalledFor, 32256)},
+			want:      recoveryPlan{active: true},
+			wantClock: recoveryClock{stuck: armedPaused(stalledFor, now, 16000)},
+		},
+		{
+			name:      "a count a writer grows is no progress",
+			st:        pausedBehind(40000),
+			clock:     recoveryClock{stuck: armedPaused(stalledFor, stalledFor, 32256)},
+			want:      recoveryPlan{active: true, cycle: []peerCycle{{peerID: 1, pausedLink: true}}},
+			wantClock: recoveryClock{stuck: armedPaused(now, now, 32256)},
+		},
+		{
+			name: "every paused link of a stalled leg is cycled in one pass",
+			st: func(st *drbd.Status) {
+				pausedBehind(32256)(st)
+				st.PausedResyncPeers = map[int32]bool{1: true, 2: true}
+			},
+			clock: recoveryClock{stuck: &stuckMark{
+				since: stalledFor, progressKiB: 32256, progressAt: stalledFor,
+				peers: stuckPeerKey(map[int32]bool{1: true, 2: true}, nil, map[int32]bool{1: true, 2: true}),
+			}},
+			want: recoveryPlan{active: true, cycle: []peerCycle{{peerID: 1, pausedLink: true}, {peerID: 2, pausedLink: true}}},
+			wantClock: recoveryClock{stuck: &stuckMark{
+				since: now, progressKiB: 32256, progressAt: now,
+				peers: stuckPeerKey(map[int32]bool{1: true, 2: true}, nil, map[int32]bool{1: true, 2: true}),
+			}},
+		},
+		{
+			name:      "a paused link behind a resync stalled for the window is cycled and the clocks re-armed",
+			st:        pausedBehind(32256),
+			clock:     recoveryClock{stuck: armedPaused(stalledFor, stalledFor, 32256)},
+			want:      recoveryPlan{active: true, cycle: []peerCycle{{peerID: 1, pausedLink: true}}},
+			wantClock: recoveryClock{stuck: armedPaused(now, now, 32256)},
+		},
+		{
+			name: "the higher node id of a paused pair leaves the cycle to its peer",
+			vol: func(v *miroirv1alpha1.MiroirVolume) {
+				v.Spec.Replicas[0].NodeID, v.Spec.Replicas[1].NodeID = 3, 1
+			},
+			st:    pausedBehind(32256),
+			clock: recoveryClock{stuck: armedPaused(stalledFor, stalledFor, 32256)},
+		},
+		{
+			name: "the higher node id cycles a paused link to an UpToDate source, which never acts itself",
+			vol: func(v *miroirv1alpha1.MiroirVolume) {
+				v.Spec.Replicas[0].NodeID, v.Spec.Replicas[1].NodeID = 3, 1
+			},
+			st: func(st *drbd.Status) {
+				pausedBehind(32256)(st)
+				st.PeerDiskState[1] = drbd.DiskUpToDate
+			},
+			clock:     recoveryClock{stuck: armedPaused(stalledFor, stalledFor, 32256)},
+			want:      recoveryPlan{active: true, cycle: []peerCycle{{peerID: 1, pausedLink: true}}},
+			wantClock: recoveryClock{stuck: armedPaused(now, now, 32256)},
+		},
+		{
+			name:  "a paused link with nothing left to fetch is the resync's tail",
+			st:    pausedBehind(0),
+			clock: recoveryClock{stuck: armedPaused(stalledFor, stalledFor, 32256)},
 		},
 		{
 			name: "a split and a stuck resync are both planned for one pass",
@@ -644,6 +738,42 @@ func TestReconcileStuckResyncCyclesAfterConfirmation(t *testing.T) {
 	reconcile(t, r, volPvc1)
 	fe.calledWith(t, "drbdsetup disconnect pvc-1 1")
 	fe.calledWith(t, "drbdsetup connect pvc-1 1")
+}
+
+// pausedResyncStatusJSON is node-a's view of the issue #693 stall, with
+// node-b (node id 1) as its paused Inconsistent peer and a third leg
+// (node id 2) as the UpToDate source whose resync has stopped.
+const pausedResyncStatusJSON = `[{"name":"pvc-1","role":"Secondary",
+	"devices":[{"disk-state":"Inconsistent","quorum":true}],
+	"connections":[
+		{"peer-node-id":1,"connection-state":"Connected",
+			"peer_devices":[{"replication-state":"PausedSyncT","peer-disk-state":"Inconsistent","percent-in-sync":58.39,"out-of-sync":81920}]},
+		{"peer-node-id":2,"connection-state":"Connected",
+			"peer_devices":[{"replication-state":"SyncTarget","peer-disk-state":"UpToDate","percent-in-sync":75.78,"out-of-sync":31744}]}]}]`
+
+// A leg stalled behind a paused link cycles that link, never the source's,
+// and only once the resync toward it has gone a full stall window without
+// progress. Until then it stays out of the fast path.
+func TestReconcilePausedResyncCyclesPausedLink(t *testing.T) {
+	r, fe := stuckResyncSetup(t)
+	fe.statusJSON = pausedResyncStatusJSON
+	reconcile(t, r, volPvc1)
+	if r.recall(volPvc1).realized != nil {
+		t.Fatal("a leg holding a paused link must not park in the fast path")
+	}
+	backdateStuck(t, r)
+	reconcile(t, r, volPvc1)
+	fe.notCalledWith(t, "drbdsetup disconnect")
+
+	r.remember(volPvc1, func(m *volumeMemory) {
+		mark := *m.stuck
+		mark.progressAt = time.Now().Add(-pausedResyncStallWindow - time.Second)
+		m.stuck = &mark
+	})
+	reconcile(t, r, volPvc1)
+	fe.calledWith(t, "drbdsetup disconnect pvc-1 1")
+	fe.calledWith(t, "drbdsetup connect pvc-1 1")
+	fe.notCalledWith(t, "drbdsetup disconnect pvc-1 2")
 }
 
 // setPeerSlot rewrites node-b's status slot through mutate.
