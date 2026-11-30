@@ -91,6 +91,9 @@ const (
 	replWFBitMapS   = "WFBitMapS"
 	replWFBitMapT   = "WFBitMapT"
 	replSyncSource  = "SyncSource"
+	replSyncTarget  = "SyncTarget"
+	replPausedSyncS = "PausedSyncS"
+	replPausedSyncT = "PausedSyncT"
 )
 
 // Status reports this node's view of one resource.
@@ -197,6 +200,19 @@ type Status struct {
 	// acting. Out-of-sync is no condition: a stuck pair's count falls as
 	// the consumer writes, like a live resync's. Nil when none.
 	SyncSourcePeers map[int32]bool
+	// PausedResyncPeers holds the DRBD node ids of Inconsistent or
+	// UpToDate peers this Inconsistent leg holds a paused resync toward
+	// (PausedSyncS or PausedSyncT) while it is itself the SyncTarget of
+	// an UpToDate peer. Every multi-source resync wears this shape, and
+	// DRBD 9.3.4 can stall the active resync behind the paused link
+	// (issue #693, LINBIT/drbd#149); the agent tells the two apart by
+	// SyncTargetOutOfSyncKiB over time (see agent.planStuckResync). Nil
+	// when none.
+	PausedResyncPeers map[int32]bool
+	// SyncTargetOutOfSyncKiB sums the out-of-sync KiB over this leg's
+	// SyncTarget connections to UpToDate peers: what the running resync
+	// toward this leg has left to fetch.
+	SyncTargetOutOfSyncKiB int64
 }
 
 // drbdsetup status --json shapes (the fields miroir reads).
@@ -274,6 +290,41 @@ func (s jsonStatus) syncSourcePeers() map[int32]bool {
 		}
 	}
 	return peers
+}
+
+// pausedResyncPeers computes Status.PausedResyncPeers and
+// Status.SyncTargetOutOfSyncKiB.
+func (s jsonStatus) pausedResyncPeers() (map[int32]bool, int64) {
+	if len(s.Devices) == 0 || s.Devices[0].DiskState != DiskInconsistent {
+		return nil, 0
+	}
+	var (
+		peers  map[int32]bool
+		left   int64
+		target bool
+	)
+	for _, c := range s.Connections {
+		if c.ConnectionState != connConnected {
+			continue
+		}
+		for _, pd := range c.PeerDevices {
+			switch {
+			case pd.ReplicationState == replSyncTarget && pd.PeerDiskState == DiskUpToDate:
+				target = true
+				left += pd.OutOfSyncKiB
+			case (pd.ReplicationState == replPausedSyncS || pd.ReplicationState == replPausedSyncT) &&
+				(pd.PeerDiskState == DiskInconsistent || pd.PeerDiskState == DiskUpToDate):
+				if peers == nil {
+					peers = map[int32]bool{}
+				}
+				peers[c.PeerNodeID] = true
+			}
+		}
+	}
+	if !target {
+		return nil, 0
+	}
+	return peers, left
 }
 
 // wedgeSignature reports the kernel view of a teardown that cannot make
@@ -396,5 +447,6 @@ func (d *Driver) Status(ctx context.Context, name string) (Status, error) {
 	}
 	s.UnsettledResyncPeers = res.unsettledResyncPeers()
 	s.SyncSourcePeers = res.syncSourcePeers()
+	s.PausedResyncPeers, s.SyncTargetOutOfSyncKiB = res.pausedResyncPeers()
 	return s, nil
 }

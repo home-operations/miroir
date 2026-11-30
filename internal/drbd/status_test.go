@@ -360,6 +360,73 @@ func TestStatusSyncSourcePeersNeedUpToDateDisk(t *testing.T) {
 	}
 }
 
+// PausedResyncPeers flags, on an Inconsistent leg that is the SyncTarget
+// of an UpToDate peer, the Inconsistent or UpToDate peers it holds a
+// paused resync toward, and SyncTargetOutOfSyncKiB sums what that resync
+// has left (issue #693: node-b's view of the stall).
+func TestStatusPausedResyncPeers(t *testing.T) {
+	fe := &fakeExec{responses: map[string]string{
+		cmdDrbdsetupStatus: `[{"name":"` + volPvc1 + `","role":"Secondary",
+			"devices":[{"disk-state":"Inconsistent","quorum":true}],
+			"connections":[
+				{"peer-node-id":0,"connection-state":"Connected",
+					"peer_devices":[{"replication-state":"SyncTarget","peer-disk-state":"UpToDate","percent-in-sync":75.39,"out-of-sync":32256}]},
+				{"peer-node-id":2,"connection-state":"Connected",
+					"peer_devices":[{"replication-state":"PausedSyncS","peer-disk-state":"Inconsistent","percent-in-sync":58.54,"out-of-sync":81408}]},
+				{"peer-node-id":3,"connection-state":"Connected",
+					"peer_devices":[{"replication-state":"PausedSyncT","peer-disk-state":"Inconsistent","out-of-sync":4096}]},
+				{"peer-node-id":4,"connection-state":"Connected",
+					"peer_devices":[{"replication-state":"PausedSyncT","peer-disk-state":"UpToDate","out-of-sync":4096}]},
+				{"peer-node-id":6,"connection-state":"Connected",
+					"peer_devices":[{"replication-state":"PausedSyncT","peer-disk-state":"Outdated","out-of-sync":4096}]},
+				{"peer-node-id":5,"connection-state":"Connecting",
+					"peer_devices":[{"replication-state":"Off","peer-disk-state":"DUnknown","out-of-sync":4096}]}]}]`,
+	}}
+	d := &Driver{StateDir: t.TempDir(), Exec: fe.run, Mknod: fakeMknod}
+	s, err := d.Status(t.Context(), volPvc1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.PausedResyncPeers) != 3 || !s.PausedResyncPeers[2] || !s.PausedResyncPeers[3] || !s.PausedResyncPeers[4] {
+		t.Fatalf("want peers 2, 3 and 4 flagged paused, got %v", s.PausedResyncPeers)
+	}
+	if s.SyncTargetOutOfSyncKiB != 32256 {
+		t.Fatalf("want 32256 KiB left toward this leg, got %d", s.SyncTargetOutOfSyncKiB)
+	}
+}
+
+// A paused link alone, or one seen from an UpToDate leg, is no stall
+// candidate.
+func TestStatusPausedResyncPeersExclusions(t *testing.T) {
+	paused := `{"peer-node-id":2,"connection-state":"Connected",
+		"peer_devices":[{"replication-state":"PausedSyncS","peer-disk-state":"Inconsistent","out-of-sync":81408}]}`
+	cases := []struct{ name, disk, source string }{
+		{"no resync toward this leg", "Inconsistent", `{"peer-node-id":0,"connection-state":"Connected",
+			"peer_devices":[{"replication-state":"Established","peer-disk-state":"UpToDate","out-of-sync":0}]}`},
+		{"an UpToDate leg", "UpToDate", `{"peer-node-id":0,"connection-state":"Connected",
+			"peer_devices":[{"replication-state":"SyncTarget","peer-disk-state":"UpToDate","out-of-sync":32256}]}`},
+		{"a sync target of a peer not UpToDate", "Inconsistent", `{"peer-node-id":0,"connection-state":"Connected",
+			"peer_devices":[{"replication-state":"SyncTarget","peer-disk-state":"Consistent","out-of-sync":32256}]}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fe := &fakeExec{responses: map[string]string{
+				cmdDrbdsetupStatus: `[{"name":"` + volPvc1 + `","role":"Secondary",
+					"devices":[{"disk-state":"` + tc.disk + `","quorum":true}],
+					"connections":[` + tc.source + `,` + paused + `]}]`,
+			}}
+			d := &Driver{StateDir: t.TempDir(), Exec: fe.run, Mknod: fakeMknod}
+			s, err := d.Status(t.Context(), volPvc1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s.PausedResyncPeers != nil || s.SyncTargetOutOfSyncKiB != 0 {
+				t.Fatalf("want no paused peers, got %v (%d KiB)", s.PausedResyncPeers, s.SyncTargetOutOfSyncKiB)
+			}
+		})
+	}
+}
+
 // A healthy volume reports no stuck peers — nil, so fingerprint comparison
 // via maps.Equal treats it the same as an empty map.
 func TestStatusStuckResyncPeersNilWhenHealthy(t *testing.T) {
