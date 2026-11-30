@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.12.15](https://github.com/home-operations/miroir/compare/0.12.14...0.12.15) (2026-11-30)
+
+
+### Bug Fixes
+
+* **agent:** release a resync stalled behind a paused resync ([#694](https://github.com/home-operations/miroir/issues/694)) ([c15f77f](https://github.com/home-operations/miroir/commit/c15f77fc2f0001ce4cd752fc41cfa34e8cd3e4f7))
+
+
+### Miscellaneous Chores
+
+* **mise:** update mise tools ([#692](https://github.com/home-operations/miroir/issues/692)) ([60e98b0](https://github.com/home-operations/miroir/commit/60e98b081a313693c70f25346b61f93efc54a432))
+* **mise:** update tool kubectl (1.37.2 → 1.37.3) ([#691](https://github.com/home-operations/miroir/issues/691)) ([711d3e3](https://github.com/home-operations/miroir/commit/711d3e3f998fcae92dcbd511e31a8b5b7a0cc29e))
+* **npm:** update dependency astro-mermaid (2.2.0 → 2.2.1) ([#688](https://github.com/home-operations/miroir/issues/688)) ([4d0f17c](https://github.com/home-operations/miroir/commit/4d0f17c658db1214f57c28ee506f33d44565d644))
+* **npm:** update dependency mermaid (12.3.0 → 12.4.0) ([#690](https://github.com/home-operations/miroir/issues/690)) ([4fb9c4e](https://github.com/home-operations/miroir/commit/4fb9c4ef221afc28e6c930629502b19fc89265ec))
+
 ## [0.12.14](https://github.com/home-operations/miroir/compare/0.12.13...0.12.14) (2026-11-27)
 
 
