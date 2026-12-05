@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.12.16](https://github.com/home-operations/miroir/compare/0.12.15...0.12.16) (2026-12-05)
+
+
+### Miscellaneous Chores
+
+* **github-action:** update action docker/github-builder (v1.20.0 → v1.21.0) ([#709](https://github.com/home-operations/miroir/issues/709)) ([de4b2ae](https://github.com/home-operations/miroir/commit/de4b2aec0a517e56f8eaa04a302d167efd7fcf33))
+* **github-action:** update action jdx/mise-action (v5.3.0 → v5.4.0) ([#697](https://github.com/home-operations/miroir/issues/697)) ([8abf3dc](https://github.com/home-operations/miroir/commit/8abf3dcce73980b2fe553392715cb6670f90f145))
+* **github-action:** update action jdx/mise-action (v5.4.0 → v5.5.0) ([#710](https://github.com/home-operations/miroir/issues/710)) ([75cd7c5](https://github.com/home-operations/miroir/commit/75cd7c599809348a2d37158a566191124c5a9f63))
+* **go:** update module github.com/onsi/ginkgo/v2 (v2.34.0 → v2.35.0) ([#698](https://github.com/home-operations/miroir/issues/698)) ([e519c05](https://github.com/home-operations/miroir/commit/e519c058c098cd400158da4e54fdbf14d7f8030f))
+* **go:** update module k8s.io/utils (ca04ba5 → 229abab) ([#706](https://github.com/home-operations/miroir/issues/706)) ([840bc55](https://github.com/home-operations/miroir/commit/840bc55d88f8b62e2c826f4c67002d5beb890232))
+* **mise:** update tool github:oxc-project/oxc (0.80.0 → 0.81.0) ([#704](https://github.com/home-operations/miroir/issues/704)) ([22dccf5](https://github.com/home-operations/miroir/commit/22dccf5054a83d24aa0bdb5d2c7422ca467ca776))
+* **mise:** update tool helm-docs (1.14.2 → 1.15.0) ([#707](https://github.com/home-operations/miroir/issues/707)) ([3532deb](https://github.com/home-operations/miroir/commit/3532deb74bc4605c65019ca8ce7bc0c206175277))
+* **mise:** update tool helm-docs (1.15.0 → 1.15.1) ([#708](https://github.com/home-operations/miroir/issues/708)) ([e1c235f](https://github.com/home-operations/miroir/commit/e1c235fc6bd5c4e19e41539ff547ae7f01b3b6b1))
+* **mise:** update tool node (26.13.1 → v26.14.0) ([#702](https://github.com/home-operations/miroir/issues/702)) ([1f56e0c](https://github.com/home-operations/miroir/commit/1f56e0ce83640c6d8c74331c6a202c0418e2ccc5))
+* **mise:** update tool pnpm (12.23.0 → 12.24.0) ([#695](https://github.com/home-operations/miroir/issues/695)) ([02a61a3](https://github.com/home-operations/miroir/commit/02a61a36b1b529d545e171dbbb1ad5f49e53ac00))
+* **mise:** update tool pnpm (12.24.0 → 12.25.1) ([#703](https://github.com/home-operations/miroir/issues/703)) ([29bfb48](https://github.com/home-operations/miroir/commit/29bfb48681b7dc47f09b7b717eee0efa76bb5c00))
+* **mise:** update tool pnpm (12.25.1 → 12.26.0) ([#711](https://github.com/home-operations/miroir/issues/711)) ([e0cd59b](https://github.com/home-operations/miroir/commit/e0cd59bf47958d9318b10402054dc1066cd1035c))
+* **npm:** update dependency astro (7.4.13 → 7.4.14) ([#701](https://github.com/home-operations/miroir/issues/701)) ([3a7770a](https://github.com/home-operations/miroir/commit/3a7770a871276e963e5b448bd7538d8b2c630ccb))
+* **npm:** update dependency mermaid (12.4.0 → 12.4.1) ([#700](https://github.com/home-operations/miroir/issues/700)) ([1accc5d](https://github.com/home-operations/miroir/commit/1accc5df3159fb636dee30ad0bca15e5d8b57b76))
+
 ## [0.12.15](https://github.com/home-operations/miroir/compare/0.12.14...0.12.15) (2026-11-30)
 
 
