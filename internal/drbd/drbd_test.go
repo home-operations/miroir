@@ -344,6 +344,34 @@ func TestApplyForgetsRemovedPeers(t *testing.T) {
 		}
 	})
 
+	t.Run("an unconnected dropped peer is del-peered before adjust", func(t *testing.T) {
+		stale := strings.Replace(status, `{"peer-node-id":3,"connection-state":"Connected"}`,
+			`{"peer-node-id":3,"connection-state":"Connecting"}`, 1)
+		fe := &fakeExec{responses: map[string]string{cmdDrbdsetupStatus: stale}}
+		d := &Driver{StateDir: t.TempDir(), Exec: fe.run, Mknod: fakeMknod}
+
+		if err := d.Apply(t.Context(), testResource(nodeA)); err != nil {
+			t.Fatal(err)
+		}
+		fe.notCalledWith(t, "del-peer pvc-1 1")
+		del := slices.Index(fe.calls, "drbdsetup del-peer pvc-1 3")
+		adjust := slices.Index(fe.calls, "drbdadm adjust pvc-1")
+		if del < 0 || adjust < del {
+			t.Fatalf("del-peer must precede adjust: %v", fe.calls)
+		}
+		fe.calledWith(t, "drbdsetup forget-peer pvc-1 3")
+	})
+
+	t.Run("a connected dropped peer is not del-peered", func(t *testing.T) {
+		fe := &fakeExec{responses: map[string]string{cmdDrbdsetupStatus: status}}
+		d := &Driver{StateDir: t.TempDir(), Exec: fe.run, Mknod: fakeMknod}
+
+		if err := d.Apply(t.Context(), testResource(nodeA)); err != nil {
+			t.Fatal(err)
+		}
+		fe.notCalledWith(t, "del-peer")
+	})
+
 	t.Run("nothing to forget when the peer set is unchanged", func(t *testing.T) {
 		fe := &fakeExec{responses: map[string]string{cmdDrbdsetupStatus: status}}
 		d := &Driver{StateDir: t.TempDir(), Exec: fe.run, Mknod: fakeMknod}

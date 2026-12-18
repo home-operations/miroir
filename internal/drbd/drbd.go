@@ -180,6 +180,9 @@ func (d *Driver) Apply(ctx context.Context, r Resource) error {
 	if err := d.writePendingForgets(r.Name, removed); err != nil {
 		return err
 	}
+	if err := d.delStalePeers(ctx, r); err != nil {
+		return err
+	}
 	if err := d.writeConfig(r); err != nil {
 		return err
 	}
@@ -281,6 +284,38 @@ func (d *Driver) removedPeers(ctx context.Context, r Resource) ([]int32, error) 
 	})
 	slices.Sort(removed)
 	return slices.Compact(removed), nil
+}
+
+// delStalePeers drops kernel peers the config no longer lists and that are
+// not Connected, before adjust runs. A consumer back on the same node with
+// a new node-id would otherwise hit "name already exists" at adjust's
+// new-peer on the old id, and a failed new-peer skips every later adjust
+// stage, attach included. The ids are already in the pending-forget set,
+// so forgetRemovedPeers still clears their metadata slots. A Connected
+// peer is left to adjust, as before.
+func (d *Driver) delStalePeers(ctx context.Context, r Resource) error {
+	parsed, err := d.listStatus(ctx, r.Name)
+	if err != nil {
+		if isNoSuchResource(err) {
+			return nil
+		}
+		return fmt.Errorf("apply %s: %w", r.Name, err)
+	}
+	for _, res := range parsed {
+		if res.Name != r.Name {
+			continue
+		}
+		for _, c := range res.Connections {
+			inConfig := slices.ContainsFunc(r.Peers, func(p Peer) bool { return p.NodeID == c.PeerNodeID })
+			if inConfig || c.ConnectionState == connConnected {
+				continue
+			}
+			if _, err := d.Exec(ctx, "drbdsetup", "del-peer", r.Name, strconv.Itoa(int(c.PeerNodeID))); err != nil {
+				return fmt.Errorf("del-peer %s %d: %w", r.Name, c.PeerNodeID, err)
+			}
+		}
+	}
+	return nil
 }
 
 func (d *Driver) readPendingForgets(name string) ([]int32, error) {
