@@ -292,7 +292,7 @@ func (d *Driver) removedPeers(ctx context.Context, r Resource) ([]int32, error) 
 // new-peer on the old id, and a failed new-peer skips every later adjust
 // stage, attach included. The ids are already in the pending-forget set,
 // so forgetRemovedPeers still clears their metadata slots. A Connected
-// peer is left to adjust, as before.
+// peer is left to adjust, as before. A failed del-peer is ignored.
 func (d *Driver) delStalePeers(ctx context.Context, r Resource) error {
 	parsed, err := d.listStatus(ctx, r.Name)
 	if err != nil {
@@ -310,9 +310,9 @@ func (d *Driver) delStalePeers(ctx context.Context, r Resource) error {
 			if inConfig || c.ConnectionState == connConnected {
 				continue
 			}
-			if _, err := d.Exec(ctx, "drbdsetup", "del-peer", r.Name, strconv.Itoa(int(c.PeerNodeID))); err != nil {
-				return fmt.Errorf("del-peer %s %d: %w", r.Name, c.PeerNodeID, err)
-			}
+			// Best effort: a peer gone since the status read must not block
+			// adjust for the healthy ones; adjust drops it anyway.
+			_, _ = d.Exec(ctx, "drbdsetup", "del-peer", r.Name, strconv.Itoa(int(c.PeerNodeID)))
 		}
 	}
 	return nil

@@ -362,6 +362,21 @@ func TestApplyForgetsRemovedPeers(t *testing.T) {
 		fe.calledWith(t, "drbdsetup forget-peer pvc-1 3")
 	})
 
+	t.Run("a failed del-peer does not block adjust", func(t *testing.T) {
+		stale := strings.Replace(status, `{"peer-node-id":3,"connection-state":"Connected"}`,
+			`{"peer-node-id":3,"connection-state":"Connecting"}`, 1)
+		fe := &fakeExec{
+			responses: map[string]string{cmdDrbdsetupStatus: stale},
+			errOn:     map[string]error{"del-peer": errors.New("exit status 10: no such connection")},
+		}
+		d := &Driver{StateDir: t.TempDir(), Exec: fe.run, Mknod: fakeMknod}
+
+		if err := d.Apply(t.Context(), testResource(nodeA)); err != nil {
+			t.Fatal(err)
+		}
+		fe.calledWith(t, "drbdadm adjust pvc-1")
+	})
+
 	t.Run("a connected dropped peer is not del-peered", func(t *testing.T) {
 		fe := &fakeExec{responses: map[string]string{cmdDrbdsetupStatus: status}}
 		d := &Driver{StateDir: t.TempDir(), Exec: fe.run, Mknod: fakeMknod}
