@@ -25,6 +25,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	miroirv1alpha1 "github.com/home-operations/miroir/api/v1alpha1"
@@ -375,6 +376,28 @@ func TestApplyForgetsRemovedPeers(t *testing.T) {
 			t.Fatal(err)
 		}
 		fe.calledWith(t, "drbdadm adjust pvc-1")
+	})
+
+	t.Run("a del-peer killed at its deadline defers adjust", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			stale := strings.Replace(status, `{"peer-node-id":3,"connection-state":"Connected"}`,
+				`{"peer-node-id":3,"connection-state":"Connecting"}`, 1)
+			fe := &fakeExec{responses: map[string]string{cmdDrbdsetupStatus: stale}}
+			hung := func(ctx context.Context, name string, args ...string) (string, error) {
+				if slices.Contains(args, "del-peer") {
+					<-ctx.Done()
+					return "", ctx.Err()
+				}
+				return fe.run(ctx, name, args...)
+			}
+			d := &Driver{StateDir: t.TempDir(), Exec: hung, Mknod: fakeMknod}
+
+			err := d.Apply(t.Context(), testResource(nodeA))
+			if !errors.Is(err, backend.ErrBusy) {
+				t.Fatalf("Apply = %v, want ErrBusy", err)
+			}
+			fe.notCalledWith(t, "adjust")
+		})
 	})
 
 	t.Run("a connected dropped peer is not del-peered", func(t *testing.T) {
@@ -739,6 +762,22 @@ func TestApplyDefersAdjustWhileDisconnectStranded(t *testing.T) {
 
 	fe.calls = nil
 	w.stuck["drbdsetup disconnect "+r.Name+" 1"] = true
+	err := d.Apply(t.Context(), r)
+	if !errors.Is(err, backend.ErrBusy) || errors.Is(err, ErrWedged) {
+		t.Fatalf("Apply = %v, want ErrBusy and not a wedge", err)
+	}
+	fe.notCalledWith(t, "adjust")
+}
+
+// A stale-peer del-peer killed at its deadline is the same half-torn
+// connection (delStalePeers defers with ErrBusy), so the next Apply defers
+// until that child drains too.
+func TestApplyDefersAdjustWhileDelPeerStranded(t *testing.T) {
+	r := testResource(nodeA)
+	fe := &fakeExec{}
+	w := &fakeWedge{stuck: map[string]bool{"drbdsetup del-peer " + r.Name + " 3": true}}
+	d := &Driver{StateDir: t.TempDir(), Exec: fe.run, Mknod: fakeMknod, Wedge: w}
+
 	err := d.Apply(t.Context(), r)
 	if !errors.Is(err, backend.ErrBusy) || errors.Is(err, ErrWedged) {
 		t.Fatalf("Apply = %v, want ErrBusy and not a wedge", err)
