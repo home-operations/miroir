@@ -159,7 +159,7 @@ func buildDeployment(vol *miroirv1alpha1.MiroirVolume, namespace, image, service
 					Volumes: []corev1.Volume{{
 						Name: "dev",
 						VolumeSource: corev1.VolumeSource{
-							HostPath: &corev1.HostPathVolumeSource{Path: "/dev", Type: ptr.To(corev1.HostPathDirectory)},
+							HostPath: &corev1.HostPathVolumeSource{Path: "/dev", Type: new(corev1.HostPathDirectory)},
 						},
 					}},
 				},
