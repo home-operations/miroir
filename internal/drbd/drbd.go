@@ -173,13 +173,14 @@ func (d *Driver) Apply(ctx context.Context, r Resource) error {
 	// is the source, so a failed adjust retries on the next pass; the
 	// marker keeps the set across a failed forget, when the kernel no
 	// longer knows the peer either.
-	removed, err := d.removedPeers(ctx, r)
+	removed, parsed, err := d.removedPeers(ctx, r)
 	if err != nil {
 		return err
 	}
 	if err := d.writePendingForgets(r.Name, removed); err != nil {
 		return err
 	}
+	d.delStalePeers(ctx, r, parsed)
 	if err := d.writeConfig(r); err != nil {
 		return err
 	}
@@ -262,14 +263,14 @@ const pendingForgetSuffix = ".forget-pending"
 // not up answers "No such resource", which means the kernel holds no
 // peers; any other status failure aborts the apply, since going on would
 // drop peers with no record of them.
-func (d *Driver) removedPeers(ctx context.Context, r Resource) ([]int32, error) {
+func (d *Driver) removedPeers(ctx context.Context, r Resource) ([]int32, []jsonStatus, error) {
 	pending, err := d.readPendingForgets(r.Name)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	parsed, err := d.listStatus(ctx, r.Name)
 	if err != nil && !isNoSuchResource(err) {
-		return nil, fmt.Errorf("apply %s: %w", r.Name, err)
+		return nil, nil, fmt.Errorf("apply %s: %w", r.Name, err)
 	}
 	for _, res := range parsed {
 		if res.Name == r.Name {
@@ -280,7 +281,32 @@ func (d *Driver) removedPeers(ctx context.Context, r Resource) ([]int32, error) 
 		return slices.ContainsFunc(r.Peers, func(p Peer) bool { return p.NodeID == id })
 	})
 	slices.Sort(removed)
-	return slices.Compact(removed), nil
+	return slices.Compact(removed), parsed, nil
+}
+
+// delStalePeers drops kernel peers the config no longer lists and that are
+// not Connected, before adjust runs. A consumer back on the same node with
+// a new node-id would otherwise hit "name already exists" at adjust's
+// new-peer on the old id, and a failed new-peer skips every later adjust
+// stage, attach included. The ids are already in the pending-forget set,
+// so forgetRemovedPeers still clears their metadata slots. A Connected
+// peer is left to adjust. A failed del-peer is ignored. parsed
+// is the status read removedPeers already made.
+func (d *Driver) delStalePeers(ctx context.Context, r Resource, parsed []jsonStatus) {
+	for _, res := range parsed {
+		if res.Name != r.Name {
+			continue
+		}
+		for _, c := range res.Connections {
+			inConfig := slices.ContainsFunc(r.Peers, func(p Peer) bool { return p.NodeID == c.PeerNodeID })
+			if inConfig || c.ConnectionState == connConnected {
+				continue
+			}
+			// Best effort: a peer gone since the status read must not block
+			// adjust for the healthy ones; adjust drops it anyway.
+			_, _ = d.Exec(ctx, "drbdsetup", "del-peer", r.Name, strconv.Itoa(int(c.PeerNodeID)))
+		}
+	}
 }
 
 func (d *Driver) readPendingForgets(name string) ([]int32, error) {
