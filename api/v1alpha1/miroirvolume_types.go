@@ -430,6 +430,14 @@ type MiroirVolumeStatus struct {
 	// which a raw-block volume never sets.
 	// +optional
 	Activated bool `json:"activated,omitempty"`
+	// NodeIDs records the DRBD node id last assigned to each node that
+	// held a leg of this volume, written by the membership reconciler. A
+	// leg returning to its node is handed that id again while it is free:
+	// peers can still hold the node under it, DRBD refuses one node name
+	// under two ids, and the id of an up resource cannot change. An entry
+	// is dropped once another node takes its id.
+	// +optional
+	NodeIDs map[string]int32 `json:"nodeIDs,omitempty"`
 	// Conditions follow the standard Kubernetes condition conventions.
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`

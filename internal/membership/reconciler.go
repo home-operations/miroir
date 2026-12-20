@@ -37,6 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
@@ -134,14 +135,60 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			changed = true
 		}
 	}
-	if !changed {
-		return ctrl.Result{}, nil
-	}
-	if err := r.Update(ctx, vol); err != nil {
+	// The record goes out first and ends the pass: a completed leg can
+	// leave at once, and an id not recorded by then is lost with it. The
+	// patch's own event brings the pass that completes (SetupWithManager),
+	// where nextNodeID hands out the ids just recorded.
+	if recorded, err := r.recordNodeIDs(ctx, vol); err != nil || recorded {
 		return ctrl.Result{}, err
 	}
-	log.Info("completed replica membership", "volume", vol.Name)
+	if changed {
+		if err := r.Update(ctx, vol); err != nil {
+			return ctrl.Result{}, err
+		}
+		log.Info("completed replica membership", "volume", vol.Name)
+	}
 	return ctrl.Result{}, nil
+}
+
+// recordNodeIDs brings status.nodeIDs in step with vol's completed legs,
+// those completed in memory included, so nextNodeID can hand a leg that
+// left and returns the id it held. Derived from the spec on every pass, so
+// a leg completed before the field existed is caught up. recorded reports
+// a patch sent.
+func (r *Reconciler) recordNodeIDs(ctx context.Context, vol *miroirv1alpha1.MiroirVolume) (recorded bool, err error) {
+	record := nodeIDRecord(vol)
+	if maps.Equal(record, vol.Status.NodeIDs) {
+		return false, nil
+	}
+	base := vol.DeepCopy()
+	vol.Status.NodeIDs = record
+	return true, r.Status().Patch(ctx, vol, client.MergeFrom(base))
+}
+
+// nodeIDRecord is status.nodeIDs with every completed leg's id noted. A
+// node whose recorded id another node now holds loses its entry: the id
+// is no longer its to return to.
+func nodeIDRecord(vol *miroirv1alpha1.MiroirVolume) map[string]int32 {
+	record := maps.Clone(vol.Status.NodeIDs)
+	note := func(node string, id int32) {
+		maps.DeleteFunc(record, func(other string, held int32) bool { return held == id && other != node })
+		if record == nil {
+			record = map[string]int32{}
+		}
+		record[node] = id
+	}
+	for _, rep := range vol.Spec.Replicas {
+		if rep.Address != "" {
+			note(rep.Node, rep.NodeID)
+		}
+	}
+	for _, cl := range vol.Spec.Clients {
+		if cl.Address != "" {
+			note(cl.Node, cl.NodeID)
+		}
+	}
+	return record
 }
 
 // errBadPlacement marks a completion failure that only a spec edit can fix
@@ -179,10 +226,10 @@ func (r *Reconciler) ensurePVCRef(ctx context.Context, vol *miroirv1alpha1.Miroi
 	return r.Patch(ctx, vol, patch)
 }
 
-// complete fills one added entry in place. NodeID takes the lowest id not
-// used by the other entries — freed ids may be reused; the joiner's
-// just-created metadata forces a full sync either way, so a stale bitmap
-// slot on the peers cannot leak as data.
+// complete fills one added entry in place. NodeID comes from nextNodeID —
+// freed ids may be reused; the joiner's just-created metadata forces a
+// full sync either way, so a stale bitmap slot on the peers cannot leak as
+// data.
 func (r *Reconciler) complete(ctx context.Context, nodes nodemap.Map, vol *miroirv1alpha1.MiroirVolume, rep *miroirv1alpha1.Replica) error {
 	if _, ok := nodes[rep.Node]; !ok {
 		return fmt.Errorf("%w: node %s is not in the storage topology", errBadPlacement, rep.Node)
@@ -288,9 +335,17 @@ func resolveAddress(ctx context.Context, c client.Client, nodes nodemap.Map, nod
 	return addr, nil
 }
 
-// nextNodeID returns the lowest DRBD node id unused by any completed
-// replica or client leg other than self. Freed ids may be reused; a
-// joiner's just-created metadata forces a full sync either way.
+// nextNodeID returns the DRBD node id for self's entry: the id the node
+// last held on this volume (status.nodeIDs) while no other completed leg
+// uses it, else the lowest id unused by any completed replica or client
+// leg other than self. A leg back on its node soon after leaving (a
+// consumer rescheduled there) can still be known under its old id, to
+// peers that have not dropped it yet or to its own kernel when the
+// removal and the return reach the agent as one change. Under a new id
+// the peers' adjust fails at new-peer with "name already exists", which
+// skips attach, and a node id cannot change on an up resource. Freed ids
+// may otherwise be reused; a joiner's just-created metadata forces a
+// full sync either way.
 func nextNodeID(vol *miroirv1alpha1.MiroirVolume, self string) int32 {
 	used := func(id int32) bool {
 		return slices.ContainsFunc(vol.Spec.Replicas, func(other miroirv1alpha1.Replica) bool {
@@ -298,6 +353,9 @@ func nextNodeID(vol *miroirv1alpha1.MiroirVolume, self string) int32 {
 		}) || slices.ContainsFunc(vol.Spec.Clients, func(other miroirv1alpha1.VolumeClient) bool {
 			return other.Node != self && other.Address != "" && other.NodeID == id
 		})
+	}
+	if id, held := vol.Status.NodeIDs[self]; held && !used(id) {
+		return id
 	}
 	id := int32(0)
 	for used(id) {
@@ -308,13 +366,25 @@ func nextNodeID(vol *miroirv1alpha1.MiroirVolume, self string) int32 {
 
 // SetupWithManager registers the reconciler. Generation-filtered: status
 // patches from agents arrive every poll interval and carry nothing this
-// reconciler reads. The MiroirNode watch revisits every volume on a
-// topology edit — a node joining the topology is what completes a replica
-// that previously failed with "not in the storage topology".
+// reconciler reads. Its own status.nodeIDs patch passes, to bring the pass
+// that completes the legs it recorded. The MiroirNode watch revisits every
+// volume on a topology edit — a node joining the topology is what
+// completes a replica that previously failed with "not in the storage
+// topology".
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
+	nodeIDsRecorded := predicate.Funcs{
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			oldVol, ok1 := e.ObjectOld.(*miroirv1alpha1.MiroirVolume)
+			newVol, ok2 := e.ObjectNew.(*miroirv1alpha1.MiroirVolume)
+			return ok1 && ok2 && !maps.Equal(oldVol.Status.NodeIDs, newVol.Status.NodeIDs)
+		},
+		CreateFunc:  func(event.CreateEvent) bool { return false },
+		DeleteFunc:  func(event.DeleteEvent) bool { return false },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&miroirv1alpha1.MiroirVolume{},
-			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+			builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, nodeIDsRecorded))).
 		Watches(&miroirv1alpha1.MiroirNode{}, enqueueAllVolumes(mgr.GetClient()),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Named("membership").

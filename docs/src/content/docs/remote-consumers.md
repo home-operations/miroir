@@ -39,6 +39,11 @@ Trade-offs to understand:
   removed peer's metadata slot otherwise and counts it as a missing
   tiebreaker, which on a 2-replica volume would let a single replica loss
   drop quorum with the real tie-breaker still connected.
+- **A consumer back on the same node keeps its DRBD node id.** The
+  volume records the id each node last held in `status.nodeIDs`, and a
+  returning leg gets it again while no other leg uses it. A replica
+  that has not yet dropped the old leg still knows the node under that
+  id, and DRBD refuses the same node name under a second one.
 - **Trims from consumers reach the real backings.** A client leg's
   device advertises the diskful legs' probed discard granularity
   (DRBD's diskless default is a 512-byte fiction dm-thin would

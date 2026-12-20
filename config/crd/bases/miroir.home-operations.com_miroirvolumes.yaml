@@ -441,6 +441,18 @@ spec:
                   restore. A blank device on a formatted volume is data loss: the
                   node refuses to mkfs again rather than silently wipe it.
                 type: boolean
+              nodeIDs:
+                additionalProperties:
+                  format: int32
+                  type: integer
+                description: |-
+                  NodeIDs records the DRBD node id last assigned to each node that
+                  held a leg of this volume, written by the membership reconciler. A
+                  leg returning to its node is handed that id again while it is free:
+                  peers can still hold the node under it, DRBD refuses one node name
+                  under two ids, and the id of an up resource cannot change. An entry
+                  is dropped once another node takes its id.
+                type: object
               perNode:
                 additionalProperties:
                   description: ReplicaStatus is the per-node observed state, written
