@@ -387,6 +387,18 @@ func TestApplyForgetsRemovedPeers(t *testing.T) {
 		fe.notCalledWith(t, "del-peer")
 	})
 
+	t.Run("an unconnected peer still in the config is not del-peered", func(t *testing.T) {
+		down := strings.Replace(status, `{"peer-node-id":1,"connection-state":"Connected"}`,
+			`{"peer-node-id":1,"connection-state":"Connecting"}`, 1)
+		fe := &fakeExec{responses: map[string]string{cmdDrbdsetupStatus: down}}
+		d := &Driver{StateDir: t.TempDir(), Exec: fe.run, Mknod: fakeMknod}
+
+		if err := d.Apply(t.Context(), testResource(nodeA)); err != nil {
+			t.Fatal(err)
+		}
+		fe.notCalledWith(t, "del-peer")
+	})
+
 	t.Run("nothing to forget when the peer set is unchanged", func(t *testing.T) {
 		fe := &fakeExec{responses: map[string]string{cmdDrbdsetupStatus: status}}
 		d := &Driver{StateDir: t.TempDir(), Exec: fe.run, Mknod: fakeMknod}

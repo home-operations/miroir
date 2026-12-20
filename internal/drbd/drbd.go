@@ -290,7 +290,7 @@ func (d *Driver) removedPeers(ctx context.Context, r Resource) ([]int32, []jsonS
 // new-peer on the old id, and a failed new-peer skips every later adjust
 // stage, attach included. The ids are already in the pending-forget set,
 // so forgetRemovedPeers still clears their metadata slots. A Connected
-// peer is left to adjust, as before. A failed del-peer is ignored. parsed
+// peer is left to adjust. A failed del-peer is ignored. parsed
 // is the status read removedPeers already made.
 func (d *Driver) delStalePeers(ctx context.Context, r Resource, parsed []jsonStatus) {
 	for _, res := range parsed {
