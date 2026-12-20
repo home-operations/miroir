@@ -700,6 +700,13 @@ func (in *MiroirVolumeStatus) DeepCopyInto(out *MiroirVolumeStatus) {
 		*out = new(ExportStatus)
 		**out = **in
 	}
+	if in.NodeIDs != nil {
+		in, out := &in.NodeIDs, &out.NodeIDs
+		*out = make(map[string]int32, len(*in))
+		for key, val := range *in {
+			(*out)[key] = val
+		}
+	}
 	if in.Conditions != nil {
 		in, out := &in.Conditions, &out.Conditions
 		*out = make([]v1.Condition, len(*in))

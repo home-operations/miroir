@@ -397,6 +397,11 @@ var schemaYAML = typed.YAMLObject(`types:
     - name: formatted
       type:
         scalar: boolean
+    - name: nodeIDs
+      type:
+        map:
+          elementType:
+            scalar: numeric
     - name: perNode
       type:
         map:

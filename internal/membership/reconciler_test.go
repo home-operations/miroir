@@ -17,6 +17,9 @@ limitations under the License.
 package membership
 
 import (
+	"context"
+	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -29,6 +32,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	miroirv1alpha1 "github.com/home-operations/miroir/api/v1alpha1"
 	"github.com/home-operations/miroir/internal/constants"
@@ -101,8 +105,18 @@ func replicatedVol() *miroirv1alpha1.MiroirVolume {
 	}
 }
 
+// reconcile runs a pass and the one its status.nodeIDs patch brings.
+//
 //nolint:unparam // future tests will vary the name
 func reconcile(t *testing.T, r *Reconciler, name string) {
+	t.Helper()
+	for range 2 {
+		reconcilePass(t, r, name)
+	}
+}
+
+//nolint:unparam // future tests will vary the name
+func reconcilePass(t *testing.T, r *Reconciler, name string) {
 	t.Helper()
 	if _, err := r.Reconcile(t.Context(),
 		ctrl.Request{NamespacedName: types.NamespacedName{Name: name}}); err != nil {
@@ -129,6 +143,7 @@ func TestCompletesAddedReplicaInheritsVolumePool(t *testing.T) {
 	v.Spec.Replicas[1].Pool = poolFast
 	v.Spec.Replicas[2].Backend = "" // bare {node} add
 	c := fake.NewClientBuilder().WithScheme(newScheme(t)).
+		WithStatusSubresource(&miroirv1alpha1.MiroirVolume{}).
 		WithObjects(v, node(nodeC, addrC)).
 		Build()
 	r := &Reconciler{Client: c, PVs: c, Nodes: nodemap.Map{
@@ -153,6 +168,7 @@ func TestCompleteRejectsCrossPoolReplica(t *testing.T) {
 	v := replicatedVol() // existing replicas live in the default pool
 	v.Spec.Replicas[2].Pool = poolFast
 	c := fake.NewClientBuilder().WithScheme(newScheme(t)).
+		WithStatusSubresource(&miroirv1alpha1.MiroirVolume{}).
 		WithObjects(v, node(nodeC, addrC)).
 		Build()
 	r := &Reconciler{Client: c, PVs: c, Nodes: nodemap.Map{
@@ -176,6 +192,7 @@ func TestCompleteRejectsUnknownPool(t *testing.T) {
 	v.Spec.Replicas[0].Pool = "nvme"
 	v.Spec.Replicas[1].Pool = "nvme"
 	c := fake.NewClientBuilder().WithScheme(newScheme(t)).
+		WithStatusSubresource(&miroirv1alpha1.MiroirVolume{}).
 		WithObjects(v, node(nodeC, addrC)).
 		Build()
 	r := &Reconciler{Client: c, PVs: c, Nodes: nodemap.Map{
@@ -191,6 +208,7 @@ func TestCompleteRejectsUnknownPool(t *testing.T) {
 
 func TestCompletesAddedReplica(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(newScheme(t)).
+		WithStatusSubresource(&miroirv1alpha1.MiroirVolume{}).
 		WithObjects(replicatedVol(), node(nodeC, addrC)).
 		Build()
 	r := &Reconciler{Client: c, PVs: c, Nodes: nodemap.Map{
@@ -221,6 +239,7 @@ func TestCompletesAddedReplica(t *testing.T) {
 // has not posted addresses yet still joins.
 func TestCompletesAddedReplicaWithAddressOverride(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(newScheme(t)).
+		WithStatusSubresource(&miroirv1alpha1.MiroirVolume{}).
 		WithObjects(replicatedVol()). // no node-c Node object
 		Build()
 	r := &Reconciler{Client: c, PVs: c, Nodes: nodemap.Map{
@@ -238,6 +257,7 @@ func TestReusesLowestFreeNodeID(t *testing.T) {
 	v := replicatedVol()
 	v.Spec.Replicas[1].NodeID = 2 // id 1 was freed by an earlier removal
 	c := fake.NewClientBuilder().WithScheme(newScheme(t)).
+		WithStatusSubresource(&miroirv1alpha1.MiroirVolume{}).
 		WithObjects(v, node(nodeC, addrC)).
 		Build()
 	r := &Reconciler{Client: c, PVs: c, Nodes: nodemap.Map{
@@ -257,6 +277,7 @@ func TestCompletesDisklessReplica(t *testing.T) {
 	v := replicatedVol()
 	v.Spec.Replicas[2].Diskless = true
 	c := fake.NewClientBuilder().WithScheme(newScheme(t)).
+		WithStatusSubresource(&miroirv1alpha1.MiroirVolume{}).
 		WithObjects(v, node(nodeC, addrC)).
 		Build()
 	r := &Reconciler{Client: c, PVs: c, Nodes: nodemap.Map{
@@ -279,6 +300,7 @@ func TestCompletesDisklessReplica(t *testing.T) {
 
 func TestUnknownNodeLeavesSpecUntouched(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(newScheme(t)).
+		WithStatusSubresource(&miroirv1alpha1.MiroirVolume{}).
 		WithObjects(replicatedVol()).
 		Build()
 	r := &Reconciler{Client: c, PVs: c, Nodes: nodemap.Map{}} // node-c not a storage node
@@ -296,6 +318,7 @@ func TestBadReplicaEntryDoesNotBlockClientLeg(t *testing.T) {
 	v := replicatedVol() // node-c is not a storage node
 	v.Spec.Clients = []miroirv1alpha1.VolumeClient{{Node: nodeBergen}}
 	c := fake.NewClientBuilder().WithScheme(newScheme(t)).
+		WithStatusSubresource(&miroirv1alpha1.MiroirVolume{}).
 		WithObjects(v, node(nodeBergen, addrBergen)).
 		Build()
 	r := &Reconciler{Client: c, PVs: c, Nodes: nodemap.Map{}}
@@ -319,6 +342,7 @@ func TestBadReplicaEntryDoesNotBlockClientLeg(t *testing.T) {
 // MiroirNode watch re-triggers it when the operator resolves the clash.
 func TestConflictedNodeStopsWithoutRequeue(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(newScheme(t)).
+		WithStatusSubresource(&miroirv1alpha1.MiroirVolume{}).
 		WithObjects(replicatedVol()).
 		Build()
 	r := &Reconciler{Client: c, PVs: c, Nodes: nodemap.Map{
@@ -355,6 +379,7 @@ func TestRequeuesWhenNodeNotReady(t *testing.T) {
 				objs = append(objs, n)
 			}
 			c := fake.NewClientBuilder().WithScheme(newScheme(t)).
+				WithStatusSubresource(&miroirv1alpha1.MiroirVolume{}).
 				WithObjects(objs...).Build()
 			r := &Reconciler{Client: c, PVs: c, Nodes: nodemap.Map{
 				nodeC: storageNode(miroirv1alpha1.BackendZFS),
@@ -375,6 +400,7 @@ func TestIgnoresUnreplicatedVolume(t *testing.T) {
 	v := replicatedVol()
 	v.Spec.DRBD = nil
 	c := fake.NewClientBuilder().WithScheme(newScheme(t)).
+		WithStatusSubresource(&miroirv1alpha1.MiroirVolume{}).
 		WithObjects(v, node(nodeC, addrC)).
 		Build()
 	r := &Reconciler{Client: c, PVs: c, Nodes: nodemap.Map{
@@ -396,6 +422,7 @@ func TestCompletesClientLeg(t *testing.T) {
 	v.Spec.Replicas = v.Spec.Replicas[:2] // both complete
 	v.Spec.Clients = []miroirv1alpha1.VolumeClient{{Node: nodeBergen}}
 	c := fake.NewClientBuilder().WithScheme(newScheme(t)).
+		WithStatusSubresource(&miroirv1alpha1.MiroirVolume{}).
 		WithObjects(v, node(nodeBergen, addrBergen)).
 		Build()
 	r := &Reconciler{Client: c, PVs: c, Nodes: nodemap.Map{}} // bergen is not a storage node
@@ -420,6 +447,7 @@ func TestClientLegNodeIDSkipsReplicaIDs(t *testing.T) {
 	v.Spec.Replicas[1].NodeID = 2 // hole at 1, high id in use
 	v.Spec.Clients = []miroirv1alpha1.VolumeClient{{Node: nodeBergen}}
 	c := fake.NewClientBuilder().WithScheme(newScheme(t)).
+		WithStatusSubresource(&miroirv1alpha1.MiroirVolume{}).
 		WithObjects(v, node(nodeBergen, addrBergen)).
 		Build()
 	r := &Reconciler{Client: c, PVs: c, Nodes: nodemap.Map{}}
@@ -431,12 +459,126 @@ func TestClientLegNodeIDSkipsReplicaIDs(t *testing.T) {
 	}
 }
 
+// A leg back on its node gets the id it last held there while that id is
+// free, not the lowest free one: its peers can still hold the node under
+// the old id, and DRBD refuses the same node name under a second one.
+func TestReturningLegKeepsItsNodeID(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		record map[string]int32
+		want   int32
+	}{
+		{"its recorded id is free", map[string]int32{nodeBergen: 4}, 4},
+		{"another leg holds its recorded id", map[string]int32{nodeBergen: 1}, 2},
+		{"no record", nil, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := replicatedVol()
+			v.Spec.Replicas = v.Spec.Replicas[:2]
+			v.Spec.Clients = []miroirv1alpha1.VolumeClient{{Node: nodeBergen}}
+			v.Status.NodeIDs = tc.record
+			c := fake.NewClientBuilder().WithScheme(newScheme(t)).
+				WithStatusSubresource(&miroirv1alpha1.MiroirVolume{}).
+				WithObjects(v, node(nodeBergen, addrBergen)).
+				Build()
+			r := &Reconciler{Client: c, PVs: c, Nodes: nodemap.Map{}}
+
+			reconcile(t, r, "pvc-1")
+
+			got := get(t, r, "pvc-1")
+			if id := got.Spec.Clients[0].NodeID; id != tc.want {
+				t.Fatalf("NodeID = %d, want %d", id, tc.want)
+			}
+			want := map[string]int32{nodeA: 0, nodeB: 1, nodeBergen: tc.want}
+			if !maps.Equal(got.Status.NodeIDs, want) {
+				t.Fatalf("status.nodeIDs = %v, want %v", got.Status.NodeIDs, want)
+			}
+		})
+	}
+}
+
+// A completed leg can leave before a later write lands, so its id must be
+// on record before the completion is visible.
+func TestNodeIDIsRecordedBeforeTheLegCompletes(t *testing.T) {
+	bareClient := func() *miroirv1alpha1.MiroirVolume {
+		v := replicatedVol()
+		v.Spec.Replicas = v.Spec.Replicas[:2]
+		v.Spec.Clients = []miroirv1alpha1.VolumeClient{{Node: nodeBergen}}
+		v.Status.NodeIDs = map[string]int32{nodeA: 0, nodeB: 1}
+		return v
+	}
+
+	t.Run("the record lands a pass ahead of the completion", func(t *testing.T) {
+		c := fake.NewClientBuilder().WithScheme(newScheme(t)).
+			WithStatusSubresource(&miroirv1alpha1.MiroirVolume{}).
+			WithObjects(bareClient(), node(nodeBergen, addrBergen)).
+			Build()
+		r := &Reconciler{Client: c, PVs: c, Nodes: nodemap.Map{}}
+
+		reconcilePass(t, r, volPvc1)
+		got := get(t, r, volPvc1)
+		if got.Spec.Clients[0].Address != "" {
+			t.Fatalf("leg completed in the pass that records its id: %+v", got.Spec.Clients[0])
+		}
+		if id, ok := got.Status.NodeIDs[nodeBergen]; !ok || id != 2 {
+			t.Fatalf("status.nodeIDs = %v, want bergen at 2", got.Status.NodeIDs)
+		}
+
+		reconcilePass(t, r, volPvc1)
+		if cl := get(t, r, volPvc1).Spec.Clients[0]; cl.Address == "" || cl.NodeID != 2 {
+			t.Fatalf("leg must complete under its recorded id: %+v", cl)
+		}
+	})
+
+	t.Run("a record that cannot be written holds the completion back", func(t *testing.T) {
+		c := fake.NewClientBuilder().WithScheme(newScheme(t)).
+			WithStatusSubresource(&miroirv1alpha1.MiroirVolume{}).
+			WithObjects(bareClient(), node(nodeBergen, addrBergen)).
+			WithInterceptorFuncs(interceptor.Funcs{
+				SubResourcePatch: func(context.Context, client.Client, string, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
+					return errors.New("status patch refused")
+				},
+			}).
+			Build()
+		r := &Reconciler{Client: c, PVs: c, Nodes: nodemap.Map{}}
+
+		if _, err := r.Reconcile(t.Context(),
+			ctrl.Request{NamespacedName: types.NamespacedName{Name: volPvc1}}); err == nil {
+			t.Fatal("a failed record must return an error to requeue")
+		}
+		if cl := get(t, r, volPvc1).Spec.Clients[0]; cl.Address != "" {
+			t.Fatalf("leg completed without a record of its id: %+v", cl)
+		}
+	})
+}
+
+// The record outlives a leg's removal, which is what lets the leg return
+// to its id, and gives up an id once another node holds it.
+func TestNodeIDRecordKeepsDepartedLegs(t *testing.T) {
+	v := replicatedVol()
+	v.Spec.Replicas = v.Spec.Replicas[:2]
+	v.Status.NodeIDs = map[string]int32{nodeBergen: 4, nodeC: 1}
+	c := fake.NewClientBuilder().WithScheme(newScheme(t)).
+		WithStatusSubresource(&miroirv1alpha1.MiroirVolume{}).
+		WithObjects(v).
+		Build()
+	r := &Reconciler{Client: c, PVs: c, Nodes: nodemap.Map{}}
+
+	reconcile(t, r, "pvc-1")
+
+	want := map[string]int32{nodeA: 0, nodeB: 1, nodeBergen: 4}
+	if got := get(t, r, "pvc-1").Status.NodeIDs; !maps.Equal(got, want) {
+		t.Fatalf("status.nodeIDs = %v, want %v", got, want)
+	}
+}
+
 // Two legs completed in one pass must get distinct node ids: the second
 // scan relies on the first entry's in-place completion being visible.
 func TestCompletesReplicaAndClientWithDistinctIDs(t *testing.T) {
 	v := replicatedVol() // node-c replica entry still bare
 	v.Spec.Clients = []miroirv1alpha1.VolumeClient{{Node: "bergen"}}
 	c := fake.NewClientBuilder().WithScheme(newScheme(t)).
+		WithStatusSubresource(&miroirv1alpha1.MiroirVolume{}).
 		WithObjects(v, node(nodeC, addrC), node(nodeBergen, addrBergen)).
 		Build()
 	r := &Reconciler{Client: c, PVs: c, Nodes: nodemap.Map{
@@ -479,6 +621,7 @@ func TestBackfillsPVCRefFromPV(t *testing.T) {
 	v := replicatedVol()
 	v.Spec.DRBD = nil
 	c := fake.NewClientBuilder().WithScheme(newScheme(t)).
+		WithStatusSubresource(&miroirv1alpha1.MiroirVolume{}).
 		WithObjects(v, boundPV("pvc-1", "media", "config-jellyfin")).
 		Build()
 	r := &Reconciler{Client: c, PVs: c, Nodes: nodemap.Map{}}

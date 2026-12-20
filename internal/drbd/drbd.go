@@ -138,8 +138,8 @@ func (d *Driver) tryLockResource(name string) (unlock func(), ok bool) {
 // exactly the receiver thread a down is waiting on, or re-enters a
 // connection a disconnect is still tearing down, so those operations are
 // refused until the child drains: a stranded down is the ErrDownStranded
-// wedge fingerprint, a stranded disconnect the same ErrBusy deferral its
-// own caller got. Down and Restart classify the down fingerprint
+// wedge fingerprint, a stranded disconnect or del-peer the same ErrBusy
+// deferral its own caller got. Down and Restart classify the down fingerprint
 // themselves (see liveTeardownView).
 func (d *Driver) lockLiveResource(ctx context.Context, name string) (unlock func(), err error) {
 	unlock, err = d.lockResource(ctx, name)
@@ -180,7 +180,9 @@ func (d *Driver) Apply(ctx context.Context, r Resource) error {
 	if err := d.writePendingForgets(r.Name, removed); err != nil {
 		return err
 	}
-	d.delStalePeers(ctx, r, parsed)
+	if err := d.delStalePeers(ctx, r, parsed); err != nil {
+		return err
+	}
 	if err := d.writeConfig(r); err != nil {
 		return err
 	}
@@ -290,9 +292,14 @@ func (d *Driver) removedPeers(ctx context.Context, r Resource) ([]int32, []jsonS
 // new-peer on the old id, and a failed new-peer skips every later adjust
 // stage, attach included. The ids are already in the pending-forget set,
 // so forgetRemovedPeers still clears their metadata slots. A Connected
-// peer is left to adjust. A failed del-peer is ignored. parsed
-// is the status read removedPeers already made.
-func (d *Driver) delStalePeers(ctx context.Context, r Resource, parsed []jsonStatus) {
+// peer is left to adjust. A del-peer that fails is ignored: a peer gone
+// since the status read must not block adjust for the healthy ones, and
+// adjust drops it anyway. One killed at its deadline is not: del-peer holds
+// the resource's adm_mutex until its connection is torn down, so adjust
+// would only queue behind it for the full exec bound, and the apply is
+// deferred (ErrBusy) like a teardown behind a killed disconnect (see
+// disconnectPeers). parsed is the status read removedPeers already made.
+func (d *Driver) delStalePeers(ctx context.Context, r Resource, parsed []jsonStatus) error {
 	for _, res := range parsed {
 		if res.Name != r.Name {
 			continue
@@ -302,11 +309,17 @@ func (d *Driver) delStalePeers(ctx context.Context, r Resource, parsed []jsonSta
 			if inConfig || c.ConnectionState == connConnected {
 				continue
 			}
-			// Best effort: a peer gone since the status read must not block
-			// adjust for the healthy ones; adjust drops it anyway.
-			_, _ = d.Exec(ctx, "drbdsetup", "del-peer", r.Name, strconv.Itoa(int(c.PeerNodeID)))
+			dpCtx, cancel := context.WithTimeout(ctx, disconnectTimeout)
+			_, _ = d.Exec(dpCtx, "drbdsetup", "del-peer", r.Name, strconv.Itoa(int(c.PeerNodeID)))
+			expired := dpCtx.Err() != nil
+			cancel()
+			if expired {
+				return fmt.Errorf("apply %s: del-peer %d killed after %s; deferring adjust: %w",
+					r.Name, c.PeerNodeID, disconnectTimeout, backend.ErrBusy)
+			}
 		}
 	}
+	return nil
 }
 
 func (d *Driver) readPendingForgets(name string) ([]int32, error) {

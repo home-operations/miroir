@@ -55,6 +55,13 @@ type MiroirVolumeStatusApplyConfiguration struct {
 	// volume divergence is never auto-resolved. Broader than Formatted,
 	// which a raw-block volume never sets.
 	Activated *bool `json:"activated,omitempty"`
+	// NodeIDs records the DRBD node id last assigned to each node that
+	// held a leg of this volume, written by the membership reconciler. A
+	// leg returning to its node is handed that id again while it is free:
+	// peers can still hold the node under it, DRBD refuses one node name
+	// under two ids, and the id of an up resource cannot change. An entry
+	// is dropped once another node takes its id.
+	NodeIDs map[string]int32 `json:"nodeIDs,omitempty"`
 	// Conditions follow the standard Kubernetes condition conventions.
 	Conditions []v1.ConditionApplyConfiguration `json:"conditions,omitempty"`
 }
@@ -116,6 +123,20 @@ func (b *MiroirVolumeStatusApplyConfiguration) WithFormatted(value bool) *Miroir
 // If called multiple times, the Activated field is set to the value of the last call.
 func (b *MiroirVolumeStatusApplyConfiguration) WithActivated(value bool) *MiroirVolumeStatusApplyConfiguration {
 	b.Activated = &value
+	return b
+}
+
+// WithNodeIDs puts the entries into the NodeIDs field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, the entries provided by each call will be put on the NodeIDs field,
+// overwriting an existing map entries in NodeIDs field with the same key.
+func (b *MiroirVolumeStatusApplyConfiguration) WithNodeIDs(entries map[string]int32) *MiroirVolumeStatusApplyConfiguration {
+	if b.NodeIDs == nil && len(entries) > 0 {
+		b.NodeIDs = make(map[string]int32, len(entries))
+	}
+	for k, v := range entries {
+		b.NodeIDs[k] = v
+	}
 	return b
 }
 

@@ -74,6 +74,7 @@ func tbReconcile(t *testing.T, r *TieBreakerReconciler) {
 // Reconciler completes it exactly like an operator-added replica.
 func TestTieBreakerRetrofitsAndMembershipCompletes(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(newScheme(t)).
+		WithStatusSubresource(&miroirv1alpha1.MiroirVolume{}).
 		WithObjects(freezeVol(), node(nodeC, addrC)).
 		Build()
 	nodes := nodemap.Map{

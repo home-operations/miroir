@@ -157,7 +157,10 @@ func (r *VolumeReconciler) reportRestoreOrphan(ctx context.Context, vol *miroirv
 func (r *VolumeReconciler) reportError(ctx context.Context, vol *miroirv1alpha1.MiroirVolume, cause error) error {
 	// Preserve the realized state: a transient error (e.g. DRBD peer not
 	// up yet) must not erase DeviceCreated, or the volume would read as
-	// hard-Failed while the device exists.
+	// hard-Failed while the device exists. LastProbedAt stays with the
+	// probe those fields were published from: a fresh stamp would vouch
+	// for them for as long as passes keep failing. Left alone, a stamped
+	// slot goes stale and stops counting toward Ready (legReady).
 	st := vol.Status.PerNode[r.NodeName]
 	st.Message = cause.Error()
 	if err := r.patchStatus(ctx, vol, st); err != nil {

@@ -28,15 +28,17 @@ import (
 	"github.com/home-operations/miroir/internal/backend"
 )
 
-// disconnectStranded reports ErrBusy while a drbdsetup disconnect against
-// any of name's peers (see disconnectPeers) is still stuck in the kernel.
+// disconnectStranded reports ErrBusy while a drbdsetup disconnect or
+// del-peer against any of name's peers (see disconnectPeers and
+// delStalePeers) is still stuck in the kernel.
 func (d *Driver) disconnectStranded(name string) error {
 	if d.Wedge == nil {
 		return nil
 	}
-	prefix := backend.CommandLine("drbdsetup", "disconnect", name) + " "
+	disconnect := backend.CommandLine("drbdsetup", "disconnect", name) + " "
+	delPeer := backend.CommandLine("drbdsetup", "del-peer", name) + " "
 	for _, line := range d.Wedge.Commands() {
-		if strings.HasPrefix(line, prefix) {
+		if strings.HasPrefix(line, disconnect) || strings.HasPrefix(line, delPeer) {
 			return fmt.Errorf("%s stranded in the kernel; deferring: %w", line, backend.ErrBusy)
 		}
 	}
