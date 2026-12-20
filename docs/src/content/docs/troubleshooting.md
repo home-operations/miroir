@@ -112,7 +112,12 @@ title: Troubleshooting
   agent waits until the resync toward the leg has not shrunk for two
   minutes, then cycles the paused link and emits
   `StuckResyncRecovered`. Between two Inconsistent legs, the one with
-  the lower DRBD node id acts. By hand, on the stalled leg,
+  the lower DRBD node id acts first. The other leg cycles the link
+  itself after seven minutes without progress: DRBD can chain the
+  lower-id leg behind the stalled one, with its link to the UpToDate
+  leg `Established`, and that leg has no resync of its own to measure
+  (issue [#719](https://github.com/home-operations/miroir/issues/719)).
+  By hand, on the stalled leg,
   `drbdsetup disconnect <res> <paused-peer-node-id>` releases it.
   Cycling the link to the active source does not.
 - **A restored replicated volume resyncs although its legs were cut

@@ -254,7 +254,11 @@ func peerReportedSplitBrain(vol *miroirv1alpha1.MiroirVolume, self string) bool 
 //     it, or a second UpToDate source. Every multi-source resync wears
 //     this shape until the active resync ends, so the trigger is the
 //     resync toward this leg making no progress for
-//     pausedResyncStallWindow (pausedResyncPeers).
+//     pausedResyncStallWindow (pausedResyncPeers). The other Inconsistent
+//     leg may hold no resync of its own to measure (issue #719: DRBD
+//     chained it behind this one, its link to the UpToDate peer
+//     Established), so the leg with the higher node id takes the link
+//     too, after pausedResyncDeferWindow.
 //
 // None drains in place: the kernel only reconciles a dirty bitmap on a
 // connection transition (its missed-end-of-resync rescue runs at connect),
@@ -289,7 +293,7 @@ func planStuckResync(vol *miroirv1alpha1.MiroirVolume, node string, st drbd.Stat
 	}
 	mutual := mutualSourcePeers(vol, node, st)
 	peers = mergePeers(peers, mutual)
-	paused := pausedResyncPeers(vol, node, st)
+	paused, deferred := pausedResyncPeers(vol, node, st)
 	peers = mergePeers(peers, paused)
 	// A diskless leg holds no bitmap, so it can never be the stranded
 	// side; whatever it sees is a diskful pair's business to resolve.
@@ -309,12 +313,11 @@ func planStuckResync(vol *miroirv1alpha1.MiroirVolume, node string, st drbd.Stat
 	}
 	next = &stuckMark{since: mark.since, peers: key, probes: observeProbes(vol, mutual, mark.probes)}
 	if len(paused) > 0 {
-		next.progressKiB, next.progressAt = mark.progressKiB, mark.progressAt
+		next.progressKiB, next.progressAt, next.pausedCycledAt = mark.progressKiB, mark.progressAt, mark.pausedCycledAt
 		if st.SyncTargetOutOfSyncKiB < mark.progressKiB {
 			next.progressKiB, next.progressAt = st.SyncTargetOutOfSyncKiB, now
 		}
 	}
-	pausedStalled := now.Sub(next.progressAt) >= pausedResyncStallWindow
 	if now.Sub(mark.since) < drbdPollInterval {
 		return true, nil, next
 	}
@@ -326,16 +329,20 @@ func planStuckResync(vol *miroirv1alpha1.MiroirVolume, node string, st drbd.Stat
 			}
 			next.probes[peerID] = slotProbe{stamp: probe.stamp}
 		}
-		if paused[peerID] && !pausedStalled {
-			continue
+		if paused[peerID] {
+			window := pausedResyncStallWindow
+			if deferred[peerID] {
+				window = pausedResyncDeferWindow
+			}
+			if now.Sub(next.progressAt) < window || now.Sub(mark.pausedCycledAt) < pausedResyncStallWindow {
+				continue
+			}
+			next.pausedCycledAt, next.progressKiB = now, st.SyncTargetOutOfSyncKiB
 		}
 		cycle = append(cycle, peerCycle{peerID: peerID, stalledTarget: stalled[peerID], pausedLink: paused[peerID]})
 	}
 	if len(cycle) > 0 {
 		next.since = now
-	}
-	if len(paused) > 0 && pausedStalled {
-		next.progressAt = now
 	}
 	return true, cycle, next
 }
@@ -370,33 +377,53 @@ func mutualSourcePeers(vol *miroirv1alpha1.MiroirVolume, node string, st drbd.St
 
 // pausedResyncPeers returns the PausedResyncPeers this leg acts on: none
 // unless the resync toward it still has data to fetch. A paused link
-// between two Inconsistent legs is seen from both ends, so only the leg
-// with the lower node id takes it; an UpToDate paused peer never wears
-// the signature itself, so this leg takes it whatever the ids.
-func pausedResyncPeers(vol *miroirv1alpha1.MiroirVolume, node string, st drbd.Status) map[int32]bool {
+// between two Inconsistent legs is seen from both ends, so the leg with
+// the lower node id takes it first and the other is deferred (see
+// pausedResyncDeferWindow); an UpToDate paused peer never wears the
+// signature itself, so this leg takes it whatever the ids.
+func pausedResyncPeers(vol *miroirv1alpha1.MiroirVolume, node string, st drbd.Status) (peers, deferred map[int32]bool) {
 	if st.SyncTargetOutOfSyncKiB == 0 {
-		return nil
+		return nil, nil
 	}
-	var peers map[int32]bool
 	for peerID := range st.PausedResyncPeers {
-		if st.PeerDiskState[peerID] == drbd.DiskInconsistent && !lowerNodeID(vol, node, peerID) {
-			continue
-		}
 		if peers == nil {
 			peers = map[int32]bool{}
 		}
 		peers[peerID] = true
+		if st.PeerDiskState[peerID] == drbd.DiskInconsistent && !lowerNodeID(vol, node, peerID) {
+			if deferred == nil {
+				deferred = map[int32]bool{}
+			}
+			deferred[peerID] = true
+		}
 	}
-	return peers
+	return peers, deferred
 }
 
 // pausedResyncStallWindow is how long the resync toward a leg holding a
 // paused resync must go without lowering its out-of-sync count before the
-// paused link is cycled. Only a decrease counts as progress: a writer
-// grows the count of a stalled resync too (reported on LINBIT/drbd#149).
+// paused link is cycled. Only a new low counts as progress: a writer
+// grows the count of a stalled resync too (reported on LINBIT/drbd#149),
+// and its replicated writes clear bits as well, so a count that only
+// falls back toward its low proves nothing. An attempt moves the low to
+// the current count: a healthy resync working through what a writer
+// added is cycled once, not at every window until it regains the old low.
 // It is longer than drbdPollInterval because a false positive cycles a
-// link of a healthy resync.
+// link of a healthy resync. It also floors the retries: a link is not
+// cycled again within one window of the last attempt.
 const pausedResyncStallWindow = 2 * time.Minute
+
+// pausedResyncDeferWindow is the stall window for the leg with the higher
+// node id of a paused pair of Inconsistent legs. The lower id acts at
+// pausedResyncStallWindow, but only on a stalled resync of its own, and
+// each leg sees only its own kernel: this one cannot tell a peer that is
+// about to act from one with nothing to measure. The lower id attempts at
+// each whole window, and one that frees the resync shows here as progress
+// and restarts this clock. The half window staggers this leg's attempts
+// from the lower id's while both clocks run in step. It is no exclusion:
+// passes drift, and nothing else keeps the two ends from cycling one link
+// at once.
+const pausedResyncDeferWindow = 3*pausedResyncStallWindow + pausedResyncStallWindow/2
 
 // mutualSourceProbes is how many later LastProbedAt stamps this leg must
 // see on a mutualSourcePeers candidate's slot, still UpToDate, past the
@@ -478,11 +505,15 @@ type stuckMark struct {
 	// probes holds a slotProbe per mutualSourcePeers candidate; nil
 	// without one.
 	probes map[int32]slotProbe
-	// progressKiB is the lowest SyncTargetOutOfSyncKiB seen and progressAt
-	// when it last fell: the stall clock for pausedResyncPeers. Zero
+	// progressKiB is the lowest SyncTargetOutOfSyncKiB seen since the
+	// last paused-link attempt and progressAt when it last fell, or when
+	// the clock armed: the stall clock for pausedResyncPeers. Zero
 	// without a paused candidate.
 	progressKiB int64
 	progressAt  time.Time
+	// pausedCycledAt is when a paused link was last cycled, the floor
+	// for the next attempt. Zero before the first.
+	pausedCycledAt time.Time
 }
 
 // stuckPeerKey renders a candidate set in a stable form for stuckMark.

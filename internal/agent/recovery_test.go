@@ -120,7 +120,18 @@ func TestPlanRecovery(t *testing.T) {
 			st.SyncTargetOutOfSyncKiB = kib
 		}
 	}
+	// cycledAt is mark with its last paused-link attempt at t.
+	cycledAt := func(mark *stuckMark, t time.Time) *stuckMark {
+		mark.pausedCycledAt = t
+		return mark
+	}
 	stalledFor := now.Add(-pausedResyncStallWindow - time.Second)
+	deferredFor := now.Add(-pausedResyncDeferWindow - time.Second)
+	thirdAttempt := now.Add(-3*pausedResyncStallWindow - time.Second)
+	// higherID makes node-a the higher node id of its pair with peer 1.
+	higherID := func(v *miroirv1alpha1.MiroirVolume) {
+		v.Spec.Replicas[0].NodeID, v.Spec.Replicas[1].NodeID = 3, 1
+	}
 
 	cases := []struct {
 		name string
@@ -416,7 +427,21 @@ func TestPlanRecovery(t *testing.T) {
 			st:        pausedBehind(40000),
 			clock:     recoveryClock{stuck: armedPaused(stalledFor, stalledFor, 32256)},
 			want:      recoveryPlan{active: true, cycle: []peerCycle{{peerID: 1, pausedLink: true}}},
-			wantClock: recoveryClock{stuck: armedPaused(now, now, 32256)},
+			wantClock: recoveryClock{stuck: cycledAt(armedPaused(now, stalledFor, 40000), now)},
+		},
+		{
+			name:      "a count falling back toward its low is no progress",
+			st:        pausedBehind(36000),
+			clock:     recoveryClock{stuck: armedPaused(pastFloor, pastFloor, 32256)},
+			want:      recoveryPlan{active: true},
+			wantClock: recoveryClock{stuck: armedPaused(pastFloor, pastFloor, 32256)},
+		},
+		{
+			name:      "after an attempt progress is measured from the count it saw",
+			st:        pausedBehind(38000),
+			clock:     recoveryClock{stuck: cycledAt(armedPaused(pastFloor, stalledFor, 40000), pastFloor)},
+			want:      recoveryPlan{active: true},
+			wantClock: recoveryClock{stuck: cycledAt(armedPaused(pastFloor, now, 38000), pastFloor)},
 		},
 		{
 			name: "every paused link of a stalled leg is cycled in one pass",
@@ -430,37 +455,73 @@ func TestPlanRecovery(t *testing.T) {
 			}},
 			want: recoveryPlan{active: true, cycle: []peerCycle{{peerID: 1, pausedLink: true}, {peerID: 2, pausedLink: true}}},
 			wantClock: recoveryClock{stuck: &stuckMark{
-				since: now, progressKiB: 32256, progressAt: now,
+				since: now, progressKiB: 32256, progressAt: stalledFor, pausedCycledAt: now,
 				peers: stuckPeerKey(map[int32]bool{1: true, 2: true}, nil, map[int32]bool{1: true, 2: true}),
 			}},
 		},
 		{
-			name:      "a paused link behind a resync stalled for the window is cycled and the clocks re-armed",
+			name:      "a paused link behind a resync stalled for the window is cycled and the attempt stamped",
 			st:        pausedBehind(32256),
 			clock:     recoveryClock{stuck: armedPaused(stalledFor, stalledFor, 32256)},
 			want:      recoveryPlan{active: true, cycle: []peerCycle{{peerID: 1, pausedLink: true}}},
-			wantClock: recoveryClock{stuck: armedPaused(now, now, 32256)},
+			wantClock: recoveryClock{stuck: cycledAt(armedPaused(now, stalledFor, 32256), now)},
 		},
 		{
-			name: "the higher node id of a paused pair leaves the cycle to its peer",
-			vol: func(v *miroirv1alpha1.MiroirVolume) {
-				v.Spec.Replicas[0].NodeID, v.Spec.Replicas[1].NodeID = 3, 1
-			},
-			st:    pausedBehind(32256),
-			clock: recoveryClock{stuck: armedPaused(stalledFor, stalledFor, 32256)},
+			name:      "a paused link is not cycled again within a window of the last attempt",
+			st:        pausedBehind(32256),
+			clock:     recoveryClock{stuck: cycledAt(armedPaused(stalledFor, stalledFor, 32256), pastFloor)},
+			want:      recoveryPlan{active: true},
+			wantClock: recoveryClock{stuck: cycledAt(armedPaused(stalledFor, stalledFor, 32256), pastFloor)},
+		},
+		{
+			name:      "a paused link still stalled a window after the last attempt is cycled again",
+			st:        pausedBehind(32256),
+			clock:     recoveryClock{stuck: cycledAt(armedPaused(pastFloor, deferredFor, 32256), stalledFor)},
+			want:      recoveryPlan{active: true, cycle: []peerCycle{{peerID: 1, pausedLink: true}}},
+			wantClock: recoveryClock{stuck: cycledAt(armedPaused(now, deferredFor, 32256), now)},
+		},
+		{
+			name:      "the higher node id of a paused pair leaves the first attempts to its peer",
+			vol:       higherID,
+			st:        pausedBehind(32256),
+			clock:     recoveryClock{stuck: armedPaused(stalledFor, stalledFor, 32256)},
+			want:      recoveryPlan{active: true},
+			wantClock: recoveryClock{stuck: armedPaused(stalledFor, stalledFor, 32256)},
+		},
+		{
+			name:      "the higher node id stays out of the pass of its peer's third attempt",
+			vol:       higherID,
+			st:        pausedBehind(32256),
+			clock:     recoveryClock{stuck: armedPaused(thirdAttempt, thirdAttempt, 32256)},
+			want:      recoveryPlan{active: true},
+			wantClock: recoveryClock{stuck: armedPaused(thirdAttempt, thirdAttempt, 32256)},
+		},
+		{
+			name:      "the higher node id takes the paused link once its peer had its attempts (issue #719)",
+			vol:       higherID,
+			st:        pausedBehind(32256),
+			clock:     recoveryClock{stuck: armedPaused(deferredFor, deferredFor, 32256)},
+			want:      recoveryPlan{active: true, cycle: []peerCycle{{peerID: 1, pausedLink: true}}},
+			wantClock: recoveryClock{stuck: cycledAt(armedPaused(now, deferredFor, 32256), now)},
+		},
+		{
+			name:      "progress toward the higher node id restarts its deferral",
+			vol:       higherID,
+			st:        pausedBehind(16000),
+			clock:     recoveryClock{stuck: armedPaused(deferredFor, deferredFor, 32256)},
+			want:      recoveryPlan{active: true},
+			wantClock: recoveryClock{stuck: armedPaused(deferredFor, now, 16000)},
 		},
 		{
 			name: "the higher node id cycles a paused link to an UpToDate source, which never acts itself",
-			vol: func(v *miroirv1alpha1.MiroirVolume) {
-				v.Spec.Replicas[0].NodeID, v.Spec.Replicas[1].NodeID = 3, 1
-			},
+			vol:  higherID,
 			st: func(st *drbd.Status) {
 				pausedBehind(32256)(st)
 				st.PeerDiskState[1] = drbd.DiskUpToDate
 			},
 			clock:     recoveryClock{stuck: armedPaused(stalledFor, stalledFor, 32256)},
 			want:      recoveryPlan{active: true, cycle: []peerCycle{{peerID: 1, pausedLink: true}}},
-			wantClock: recoveryClock{stuck: armedPaused(now, now, 32256)},
+			wantClock: recoveryClock{stuck: cycledAt(armedPaused(now, stalledFor, 32256), now)},
 		},
 		{
 			name:  "a paused link with nothing left to fetch is the resync's tail",

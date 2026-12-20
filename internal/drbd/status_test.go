@@ -401,8 +401,8 @@ func TestStatusPausedResyncPeersExclusions(t *testing.T) {
 	paused := `{"peer-node-id":2,"connection-state":"Connected",
 		"peer_devices":[{"replication-state":"PausedSyncS","peer-disk-state":"Inconsistent","out-of-sync":81408}]}`
 	cases := []struct{ name, disk, source string }{
-		{"no resync toward this leg", "Inconsistent", `{"peer-node-id":0,"connection-state":"Connected",
-			"peer_devices":[{"replication-state":"Established","peer-disk-state":"UpToDate","out-of-sync":0}]}`},
+		{"no resync toward this leg (the chained leg of issue #719)", "Inconsistent", `{"peer-node-id":0,"connection-state":"Connected",
+			"peer_devices":[{"replication-state":"Established","peer-disk-state":"UpToDate","out-of-sync":2368}]}`},
 		{"an UpToDate leg", "UpToDate", `{"peer-node-id":0,"connection-state":"Connected",
 			"peer_devices":[{"replication-state":"SyncTarget","peer-disk-state":"UpToDate","out-of-sync":32256}]}`},
 		{"a sync target of a peer not UpToDate", "Inconsistent", `{"peer-node-id":0,"connection-state":"Connected",
