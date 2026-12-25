@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.12.17](https://github.com/home-operations/miroir/compare/0.12.16...0.12.17) (2026-12-25)
+
+
+### Miscellaneous Chores
+
+* **github-action:** update github-actions ([#758](https://github.com/home-operations/miroir/issues/758)) ([8277030](https://github.com/home-operations/miroir/commit/8277030edf760191714111aef086b9f7cad6a86e))
+* **go:** update module github.com/kubernetes-csi/csi-test/v5 (v5.6.0 → v5.7.0) ([#766](https://github.com/home-operations/miroir/issues/766)) ([274cfc0](https://github.com/home-operations/miroir/commit/274cfc042082bad4b9322e350beccd6f4892e407))
+* **go:** update module github.com/onsi/ginkgo/v2 (v2.39.1 → v2.40.0) ([#759](https://github.com/home-operations/miroir/issues/759)) ([c3b611c](https://github.com/home-operations/miroir/commit/c3b611ccd50ddb03b660e40a9b219b51ed4947ea))
+* **go:** update module github.com/onsi/ginkgo/v2 (v2.40.0 → v2.40.1) ([#760](https://github.com/home-operations/miroir/issues/760)) ([b145f5d](https://github.com/home-operations/miroir/commit/b145f5d92bf3acffba1f3912fb1407d495867eb4))
+* **go:** update module github.com/onsi/ginkgo/v2 (v2.40.1 → v2.40.2) ([#764](https://github.com/home-operations/miroir/issues/764)) ([e41b307](https://github.com/home-operations/miroir/commit/e41b30712d1da0ec6dcbb04fae924ba92cef1845))
+* **go:** update module github.com/onsi/gomega (v1.47.1 → v1.47.2) ([#757](https://github.com/home-operations/miroir/issues/757)) ([f957006](https://github.com/home-operations/miroir/commit/f957006c25470fc5860df284c953410526efb888))
+* **go:** update module github.com/onsi/gomega (v1.47.2 → v1.47.3) ([#761](https://github.com/home-operations/miroir/issues/761)) ([f5e0f2e](https://github.com/home-operations/miroir/commit/f5e0f2e999b0c28e5ca71aeeded953481e88f602))
+* **go:** update module github.com/onsi/gomega (v1.47.3 → v1.47.4) ([#765](https://github.com/home-operations/miroir/issues/765)) ([476b06f](https://github.com/home-operations/miroir/commit/476b06f9739035d0f302b68c1b92ddc4c9ec192a))
+* **mise:** update tool cosign (3.1.6 → 3.1.7) ([#755](https://github.com/home-operations/miroir/issues/755)) ([07d40c1](https://github.com/home-operations/miroir/commit/07d40c1cb88db880146f35a6ea9d2d618f1b7761))
+* **mise:** update tool github:oxc-project/oxc (0.83.0 → 0.84.0) ([#767](https://github.com/home-operations/miroir/issues/767)) ([aa45912](https://github.com/home-operations/miroir/commit/aa45912bc82c9a2f0f6b1ced4bdf6a6af4f192c2))
+* **mise:** update tool talos (1.14.8 → 1.14.9) ([#768](https://github.com/home-operations/miroir/issues/768)) ([a267638](https://github.com/home-operations/miroir/commit/a267638a75793d422ddae0f98969eba1e145ff55))
+* **npm:** update dependency @astrojs/starlight (0.43.3 → 0.43.4) ([#762](https://github.com/home-operations/miroir/issues/762)) ([096e3fb](https://github.com/home-operations/miroir/commit/096e3fbe7d16efa98c85768a1b8fb272f299a9c6))
+* **npm:** update dependency astro (7.5.2 → 7.5.3) ([#763](https://github.com/home-operations/miroir/issues/763)) ([b731acd](https://github.com/home-operations/miroir/commit/b731acd639bc59b304eb0bdc21307a82793cff07))
+
 ## [0.12.16](https://github.com/home-operations/miroir/compare/0.12.15...0.12.16) (2026-12-20)
 
 
