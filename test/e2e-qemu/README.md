@@ -77,6 +77,10 @@ test.sh                   installs the driver and runs the suite
 diagnostics.sh            dumps cluster state on failure
 ```
 
+When a leg fails, CI also uploads the serial console of each node as the
+`node-console-<suite>` artifact. Look there first for a node that rebooted: its `dmesg`
+starts over, but the console log keeps the panic.
+
 ## Requirements
 
 - KVM (`/dev/kvm`) and `qemu-system-x86_64`
