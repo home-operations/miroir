@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -533,5 +534,28 @@ func (d *Driver) path(file string) string {
 }
 
 func (d *Driver) adm(ctx context.Context, args ...string) (string, error) {
-	return d.Exec(ctx, "drbdadm", args...)
+	out, err := d.Exec(ctx, "drbdadm", args...)
+	return out, redactSecret(err)
+}
+
+// sharedSecretArg matches the peer secret on a drbdsetup command line.
+var sharedSecretArg = regexp.MustCompile(`(--shared-secret=)\S+`)
+
+// redactedError is err with the peer secret removed from its text.
+type redactedError struct {
+	msg string
+	err error
+}
+
+func (e *redactedError) Error() string { return e.msg }
+func (e *redactedError) Unwrap() error { return e.err }
+
+// redactSecret hides the peer secret in a drbdadm failure. drbdadm prints
+// the drbdsetup command line that failed, options included, and the agent
+// publishes the error in the MiroirVolume status.
+func redactSecret(err error) error {
+	if err == nil || !sharedSecretArg.MatchString(err.Error()) {
+		return err
+	}
+	return &redactedError{msg: sharedSecretArg.ReplaceAllString(err.Error(), "${1}<redacted>"), err: err}
 }

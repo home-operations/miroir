@@ -24,6 +24,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	miroirv1alpha1 "github.com/home-operations/miroir/api/v1alpha1"
@@ -114,6 +115,23 @@ var _ = Describe("MiroirVolume CEL validation", func() {
 		err := k8sClient.Update(ctx, vol)
 		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "port change must be rejected, got: %v", err)
 		Expect(err.Error()).To(ContainSubstring("port is immutable"))
+	})
+
+	It("moves the peer secret out of the spec only as a whole", func() {
+		vol := replicatedVolume("pvc-derived-secret")
+		vol.Spec.DRBD.SharedSecret = "0123456789abcdef"
+		Expect(k8sClient.Create(ctx, vol)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, vol)).To(Succeed()) })
+
+		vol.Spec.DRBD.DerivedSecret = true
+		err := k8sClient.Update(ctx, vol)
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "a leftover plain secret must be rejected, got: %v", err)
+		Expect(err.Error()).To(ContainSubstring("sharedSecret must be empty"))
+
+		// A raw patch, because the typed client omits an empty secret.
+		Expect(k8sClient.Patch(ctx, vol, client.RawPatch(types.MergePatchType,
+			[]byte(`{"spec":{"drbd":{"derivedSecret":true,"sharedSecret":""}}}`)))).To(Succeed(),
+			"an empty secret must not count as a leftover")
 	})
 
 	It("rejects retargeting or adding a clone source", func() {

@@ -142,6 +142,26 @@ func TestApplyFreshResource(t *testing.T) {
 	}
 }
 
+// drbdadm prints the failed drbdsetup command line, and the agent publishes
+// the error in the volume status.
+func TestApplyRedactsSecretInErrors(t *testing.T) {
+	cause := errors.New("exit status 1: Command 'drbdsetup net-options pvc-1 1 --shared-secret=0123456789abcdef" +
+		" --cram-hmac-alg=sha1' terminated with exit code 10")
+	fe := &fakeExec{errOn: map[string]error{"adjust": cause}}
+	d := &Driver{StateDir: t.TempDir(), Exec: fe.run, Mknod: fakeMknod}
+
+	err := d.Apply(t.Context(), testResource(nodeA))
+	if !errors.Is(err, cause) {
+		t.Fatalf("err = %v, want it to wrap the cause", err)
+	}
+	if strings.Contains(err.Error(), "0123456789abcdef") {
+		t.Fatalf("secret leaked: %v", err)
+	}
+	if !strings.Contains(err.Error(), "--shared-secret=<redacted> --cram-hmac-alg=sha1' terminated") {
+		t.Fatalf("the rest of the error must survive: %v", err)
+	}
+}
+
 // A bitmap granularity on the resource reaches create-md as
 // --bitmap-block-size; the default (0) must add nothing — TestApplyFresh-
 // Resource above pins the exact default argv.

@@ -56,6 +56,7 @@ spec:
             - --metrics-bind-address=:9810
             - --pool-stats-interval={{ .Values.agent.poolStatsInterval }}
             - --volume-workers={{ .Values.agent.volumeWorkers }}
+            - --drbd-key-secret={{ include "miroir.drbdKeySecretName" . }}
             {{- if and .Values.drbd.verify.schedule (not .Values.drbd.verify.suspend) }}
             - --verify-schedule={{ .Values.drbd.verify.schedule }}
             {{- end }}
@@ -69,6 +70,10 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: spec.nodeName
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
             {{- with .Values.agent.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

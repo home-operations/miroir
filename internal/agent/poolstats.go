@@ -36,6 +36,7 @@ import (
 
 	miroirv1alpha1 "github.com/home-operations/miroir/api/v1alpha1"
 	"github.com/home-operations/miroir/internal/backend"
+	"github.com/home-operations/miroir/internal/peersecret"
 )
 
 const (
@@ -73,6 +74,8 @@ type PoolStatsPublisher struct {
 	// same startup; it ships in the agent image, so it only changes with
 	// an agent rollout (which also restarts the publisher).
 	DRBDUtilsVersion string
+	// ClusterKey yields the key whose ID is published.
+	ClusterKey *peersecret.Source
 }
 
 // Start publishes once promptly, then on the interval until ctx is done.
@@ -124,6 +127,11 @@ func (p *PoolStatsPublisher) publish(ctx context.Context) error {
 		recordPoolMetrics(name, st.SizeBytes, st.UsedBytes, st.MetaUsedPercent/100)
 	}
 
+	keyID, err := p.clusterKeyID(ctx)
+	if err != nil {
+		ctrl.LoggerFrom(ctx).V(1).Info("no cluster key; volumes keep their peer secret in the spec", "error", err)
+	}
+
 	// Status only: the spec is the operator's desired state — an agent
 	// writing it would revert their edits every tick. A missing MiroirNode (this node was just removed from
 	// the topology) surfaces as the Get error below; the topology watcher
@@ -147,6 +155,7 @@ func (p *PoolStatsPublisher) publish(ctx context.Context) error {
 		}
 		cur.Status.DRBDVersion = p.DRBDVersion
 		cur.Status.DRBDUtilsVersion = p.DRBDUtilsVersion
+		cur.Status.DRBDKeyID = keyID
 		now := metav1.Now()
 		cur.Status.ObservedAt = &now
 
@@ -183,6 +192,14 @@ func (p *PoolStatsPublisher) publish(ctx context.Context) error {
 		}
 		return nil
 	})
+}
+
+func (p *PoolStatsPublisher) clusterKeyID(ctx context.Context) (string, error) {
+	key, err := p.ClusterKey.Key(ctx)
+	if err != nil {
+		return "", err
+	}
+	return peersecret.KeyID(key)
 }
 
 // anySampleErr reports whether any pool's stats read failed this tick.

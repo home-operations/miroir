@@ -47,6 +47,7 @@ import (
 	"github.com/home-operations/miroir/internal/agent"
 	"github.com/home-operations/miroir/internal/constants"
 	"github.com/home-operations/miroir/internal/nodemap"
+	"github.com/home-operations/miroir/internal/peersecret"
 	"github.com/home-operations/miroir/internal/stage"
 )
 
@@ -261,7 +262,7 @@ func (c *Controller) CreateVolume(ctx context.Context, req *csi.CreateVolumeRequ
 		}
 		if replicas > 1 {
 			vol.Spec.QuorumPolicy = quorum
-			drbdSpec, err := c.allocateDRBD(vols)
+			drbdSpec, err := c.allocateDRBD(ctx, vols)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -271,7 +272,9 @@ func (c *Controller) CreateVolume(ctx context.Context, req *csi.CreateVolumeRequ
 		if shared {
 			vol.Spec.Export = &miroirv1alpha1.ExportSpec{FSType: exportFSType(req.GetVolumeCapabilities())}
 		}
-		return vol, c.Client.Create(ctx, vol), nil
+		// Strict: an outdated CRD would drop fields it does not know, and a
+		// volume without its derivedSecret replicates unauthenticated.
+		return vol, c.Client.Create(ctx, vol, client.FieldValidation(metav1.FieldValidationStrict)), nil
 	}()
 	if err != nil {
 		return nil, err
@@ -497,11 +500,13 @@ func (c *Controller) reader() client.Reader {
 }
 
 // allocateDRBD picks the lowest free TCP port by scanning existing
-// volumes, and mints the resource's peer-auth secret. Callers hold
+// volumes, and picks the source of the resource's peer-auth secret: derived
+// from the cluster key when all agents hold it, else minted into the spec,
+// where an agent without the key can read it. Callers hold
 // allocMu across allocate+Create — CreateVolume RPCs run concurrently
 // within the pod. The minor is per-node and allocated locally by each
 // agent.
-func (c *Controller) allocateDRBD(vols []miroirv1alpha1.MiroirVolume) (*miroirv1alpha1.DRBDSpec, error) {
+func (c *Controller) allocateDRBD(ctx context.Context, vols []miroirv1alpha1.MiroirVolume) (*miroirv1alpha1.DRBDSpec, error) {
 	portBase := c.DRBDPortBase
 	if portBase == 0 {
 		portBase = defaultDRBDPortBase
@@ -515,6 +520,14 @@ func (c *Controller) allocateDRBD(vols []miroirv1alpha1.MiroirVolume) (*miroirv1
 	spec := &miroirv1alpha1.DRBDSpec{Port: portBase}
 	for usedPort[spec.Port] {
 		spec.Port++
+	}
+	ready, err := peersecret.Ready(ctx, c.Client)
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "%v", err)
+	}
+	if ready {
+		spec.DerivedSecret = true
+		return spec, nil
 	}
 	// 24 random bytes → 48 hex chars, under DRBD's 64-character cap.
 	raw := make([]byte, 24)

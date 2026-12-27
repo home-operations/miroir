@@ -95,6 +95,25 @@ func TestPoolStatsPublisherPublishes(t *testing.T) {
 	}
 }
 
+// The controller derives peer secrets only for nodes that report the key.
+func TestPoolStatsPublisherReportsClusterKey(t *testing.T) {
+	p, get := newPublisher(t, singlePool(newFakeBackend()), nil)
+	p.ClusterKey = clusterKey(t)
+	if err := p.publish(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if get().Status.DRBDKeyID == "" {
+		t.Fatal("a loaded key must be reported")
+	}
+	p.ClusterKey = nil
+	if err := p.publish(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if id := get().Status.DRBDKeyID; id != "" {
+		t.Fatal("the report must be withdrawn without a key")
+	}
+}
+
 func TestPoolStatsPublisherPublishesPerPool(t *testing.T) {
 	bulk, fast := newFakeBackend(), newFakeBackend()
 	bulk.stats = backend.PoolStats{SizeBytes: 100 * poolGiB, UsedBytes: 10 * poolGiB}

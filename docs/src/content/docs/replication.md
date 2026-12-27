@@ -109,6 +109,50 @@ what happens when a disk (rather than a node) fails, and how legs are
 verified against each other, see
 [Disk failures, rebuilds, and verification](/resilience/).
 
+## Peer authentication
+
+DRBD peers prove to each other that they belong to a volume when they
+connect. Each volume has its own secret for this. The secret does not
+encrypt the replication traffic, so keep that traffic on a network
+that you trust.
+
+The controller creates one random cluster key in the Secret
+`miroir-drbd-key` in the release namespace. The agents derive the
+secret of each volume from this key and the volume name. The
+MiroirVolume then holds no secret, and a user who can read it cannot
+connect to the volume as a peer.
+
+You do not have to back up the key. If the Secret is lost, the
+controller creates a new one, and the agents change the secrets of the
+live connections. This can take two minutes. If a link drops in that
+time, it can stay down until both of its nodes have the new key.
+
+Older releases stored the secret as plain text in
+`spec.drbd.sharedSecret`. After an upgrade, the controller gives each
+volume a new secret and clears that field. It does this when all
+storage nodes report the same `status.drbdKeyID` in their MiroirNode
+and the volume is `Ready`. Replication continues during the change.
+
+While a storage node does not report the key, for example during an
+upgrade or while you add a node, new volumes also get a plain-text
+secret. The controller moves them later in the same way, and the old
+secret is then of no use. This command shows which volumes use the key:
+
+```bash
+kubectl get miroirvolumes \
+  -o custom-columns=NAME:.metadata.name,DERIVED:.spec.drbd.derivedSecret
+```
+
+:::caution[Before you roll back to an older release]
+
+Older agents do not know the cluster key. After a rollback, the
+volumes that use it replicate without peer authentication.
+Authentication is back when you upgrade again and the volume is
+`Ready`. If a link drops during the rollback or during that upgrade,
+it can stay down until both of its nodes run the same release.
+
+:::
+
 ## Changing the replica count on restore
 
 A live volume can never cross the replication boundary: an

@@ -8,7 +8,7 @@ tests:
   - it: emits controller + agent RBAC by default (gateway RBAC is opt-in)
     asserts:
       - hasDocuments:
-          count: 6
+          count: 10
       - documentIndex: 5
         equal:
           path: kind
@@ -19,7 +19,7 @@ tests:
       gateway.enabled: true
     asserts:
       - hasDocuments:
-          count: 11
+          count: 15
       - documentIndex: 0
         equal:
           path: kind
@@ -109,7 +109,8 @@ tests:
           path: rules
           content:
             apiGroups: ["miroir.home-operations.com"]
-            resources: ["miroirvolumes/status", "miroirsnapshots/status", "miroirsnapshotgroups/status"]
+            resources:
+              ["miroirvolumes/status", "miroirsnapshots/status", "miroirsnapshotgroups/status"]
             verbs: ["get", "update", "patch"]
       # controller-runtime's recorder writes events.k8s.io/v1, not core v1.
       - contains:
@@ -135,7 +136,8 @@ tests:
           path: rules
           content:
             apiGroups: ["miroir.home-operations.com"]
-            resources: ["miroirvolumes/status", "miroirsnapshots/status", "miroirsnapshotgroups/status"]
+            resources:
+              ["miroirvolumes/status", "miroirsnapshots/status", "miroirsnapshotgroups/status"]
             verbs: ["get", "patch"]
       # reads its own Node's cordon state to gate DRBD shutdown teardown
       - contains:
@@ -241,3 +243,52 @@ tests:
             apiGroups: ["storage.k8s.io"]
             resources: ["csistoragecapacities"]
             verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+  - it: controller can create Secrets but read only the cluster key
+    asserts:
+      - documentIndex: 6
+        equal:
+          path: kind
+          value: Role
+      - documentIndex: 6
+        equal:
+          path: metadata.namespace
+          value: miroir-system
+      - documentIndex: 6
+        equal:
+          path: rules
+          value:
+            - apiGroups: [""]
+              resources: ["secrets"]
+              resourceNames: ["miroir-drbd-key"]
+              verbs: ["get"]
+            - apiGroups: [""]
+              resources: ["secrets"]
+              verbs: ["create"]
+      - documentIndex: 7
+        equal:
+          path: subjects[0].name
+          value: miroir-controller
+
+  - it: agent can only read the cluster key
+    asserts:
+      - documentIndex: 8
+        equal:
+          path: kind
+          value: Role
+      - documentIndex: 8
+        equal:
+          path: metadata.namespace
+          value: miroir-system
+      - documentIndex: 8
+        equal:
+          path: rules
+          value:
+            - apiGroups: [""]
+              resources: ["secrets"]
+              resourceNames: ["miroir-drbd-key"]
+              verbs: ["get"]
+      - documentIndex: 9
+        equal:
+          path: subjects[0].name
+          value: miroir-agent
