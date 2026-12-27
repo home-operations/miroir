@@ -11,7 +11,8 @@ the MiroirVolume and MiroirSnapshot objects, the DRBD resources, and the
 backing devices on the nodes are all left in place, and the CRDs (installed
 from the chart's `crds/` directory) survive the uninstall too. Mounted
 volumes keep serving I/O without the agents; a later reinstall re-adopts
-everything as it was.
+everything as it was. The Secret with the DRBD cluster key
+(`miroir-drbd-key`) also stays. Delete it only when no volumes remain.
 
 ## Destroying the data
 

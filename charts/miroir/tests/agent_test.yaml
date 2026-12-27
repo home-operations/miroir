@@ -277,7 +277,7 @@ tests:
           path: spec.template.spec.containers[0].env[0].name
           value: NODE_NAME
       - equal:
-          path: spec.template.spec.containers[0].env[1].name
+          path: spec.template.spec.containers[0].env[2].name
           value: GOMEMLIMIT
       - equal:
           path: spec.template.metadata.annotations["reloader.stakater.com/auto"]
@@ -341,3 +341,17 @@ tests:
       - equal:
           path: spec.template.spec.containers[?(@.name == "node-driver-registrar")].resources.limits.memory
           value: 256Mi
+
+  - it: locates the cluster key Secret in its own namespace
+    documentIndex: 0
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --drbd-key-secret=miroir-drbd-key
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: POD_NAMESPACE
+            valueFrom:
+              fieldRef:
+                fieldPath: metadata.namespace

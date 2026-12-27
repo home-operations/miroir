@@ -42,6 +42,7 @@ import (
 	miroirv1alpha1 "github.com/home-operations/miroir/api/v1alpha1"
 	"github.com/home-operations/miroir/internal/backend"
 	"github.com/home-operations/miroir/internal/drbd"
+	"github.com/home-operations/miroir/internal/peersecret"
 )
 
 // VolumeReconciler converges local state for volumes that place a replica on
@@ -54,6 +55,9 @@ type VolumeReconciler struct {
 	Pools Pools
 	// DRBD drives the replication layer for multi-replica volumes.
 	DRBD *drbd.Driver
+	// ClusterKey yields the key that volumes with spec.drbd.derivedSecret
+	// take their peer secret from.
+	ClusterKey *peersecret.Source
 	// DRBDEvents delivers kernel state changes (drbdsetup events2) as
 	// reconcile triggers, ahead of the poll.
 	DRBDEvents <-chan event.GenericEvent
@@ -150,6 +154,9 @@ type realizedState struct {
 	generation int64
 	status     drbd.Status
 	replicated bool
+	// secret is the peer secret the pass configured: a replaced cluster key
+	// changes it without a new generation.
+	secret     string
 	fullPassAt time.Time
 }
 
@@ -294,7 +301,7 @@ func (r *VolumeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 			}); err != nil {
 				return ctrl.Result{}, err
 			}
-			r.storeRealized(vol.Generation, vol.Name, drbd.Status{}, false)
+			r.storeRealized(vol.Name, realizedState{generation: vol.Generation})
 			// Unreplicated volumes emit no DRBD events and no status
 			// wakeups; without a requeue, out-of-band backend drift (the
 			// #88 wipe signature) would only surface at the next watch
@@ -326,7 +333,11 @@ func (r *VolumeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 				"volume", vol.Name, "error", err)
 		}
 	}
-	resource := drbdResource(vol, r.NodeName, dev, minor, localDiskless, discardGranularity)
+	secret, err := r.peerSecret(ctx, vol)
+	if err != nil {
+		return ctrl.Result{}, r.reportError(ctx, vol, err)
+	}
+	resource := drbdResource(vol, r.NodeName, dev, secret, minor, localDiskless, discardGranularity)
 	if err := r.DRBD.Apply(ctx, resource); err != nil {
 		return ctrl.Result{}, r.reportError(ctx, vol, err)
 	}
@@ -384,7 +395,7 @@ func (r *VolumeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}); err != nil {
 		return ctrl.Result{}, err
 	}
-	r.storeIfSettled(vol, st, requeue, reportSize, recovering)
+	r.storeIfSettled(vol, st, secret, requeue, reportSize, recovering)
 	// st predates any connection cycle recovery just ran, so a recovering
 	// leg is never settled on its strength.
 	r.Startup.Observe(vol.Name, !recovering && legSettled(st, vol, r.NodeName, localDiskless))
@@ -398,10 +409,26 @@ func (r *VolumeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 // planSplitBrain keeps retrying until the connections re-form, and a
 // stranded bitmap (whose kernel state is otherwise steady) so
 // planStuckResync's confirmation clock is re-read.
-func (r *VolumeReconciler) storeIfSettled(vol *miroirv1alpha1.MiroirVolume, st drbd.Status, requeue time.Duration, reportSize int64, recovering bool) {
+func (r *VolumeReconciler) storeIfSettled(vol *miroirv1alpha1.MiroirVolume, st drbd.Status, secret string, requeue time.Duration, reportSize int64, recovering bool) {
 	if requeue == drbdPollInterval && reportSize == vol.Spec.SizeBytes && !recovering {
-		r.storeRealized(vol.Generation, vol.Name, st, true)
+		r.storeRealized(vol.Name, realizedState{
+			generation: vol.Generation, status: st, replicated: true, secret: secret,
+		})
 	}
+}
+
+// peerSecret returns the secret this volume's legs authenticate with. An
+// agent that cannot derive it must fail the pass: an empty secret renders no
+// authentication, and the peers would refuse this leg.
+func (r *VolumeReconciler) peerSecret(ctx context.Context, vol *miroirv1alpha1.MiroirVolume) (string, error) {
+	if !vol.Spec.DRBD.DerivedSecret {
+		return vol.Spec.DRBD.SharedSecret, nil
+	}
+	key, err := r.ClusterKey.Key(ctx)
+	if err != nil {
+		return "", err
+	}
+	return peersecret.Derive(key, vol.Name)
 }
 
 // fastPath reports whether this reconcile can settle without the realize
@@ -431,6 +458,9 @@ func (r *VolumeReconciler) fastPath(ctx context.Context, vol *miroirv1alpha1.Mir
 		// Same drift net as the full pass: nothing else wakes an
 		// unreplicated volume.
 		return true, ctrl.Result{RequeueAfter: deepCheckInterval}
+	}
+	if secret, err := r.peerSecret(ctx, vol); err != nil || secret != entry.secret {
+		return false, ctrl.Result{}
 	}
 	st, err := r.DRBD.Status(ctx, vol.Name)
 	if err != nil || !statusEqual(st, entry.status) {
@@ -481,12 +511,9 @@ func statusEqual(a, b drbd.Status) bool {
 		maps.Equal(a.PeerDiskState, b.PeerDiskState)
 }
 
-func (r *VolumeReconciler) storeRealized(gen int64, name string, st drbd.Status, replicated bool) {
-	r.remember(name, func(m *volumeMemory) {
-		m.realized = &realizedState{
-			generation: gen, status: st, replicated: replicated, fullPassAt: time.Now(),
-		}
-	})
+func (r *VolumeReconciler) storeRealized(name string, state realizedState) {
+	state.fullPassAt = time.Now()
+	r.remember(name, func(m *volumeMemory) { m.realized = &state })
 }
 
 func (r *VolumeReconciler) dropRealized(name string) {
@@ -638,7 +665,7 @@ func (r *VolumeReconciler) finishClone(ctx context.Context, be backend.Backend, 
 // membership reconciler has not completed yet (no address) are left out:
 // rendering them would produce a config DRBD cannot parse, and the peer
 // cannot connect before completion anyway.
-func drbdResource(vol *miroirv1alpha1.MiroirVolume, localNode, localDisk string, minor int32, localDiskless bool, discardGranularity int64) drbd.Resource {
+func drbdResource(vol *miroirv1alpha1.MiroirVolume, localNode, localDisk, secret string, minor int32, localDiskless bool, discardGranularity int64) drbd.Resource {
 	peers := make([]drbd.Peer, 0, len(vol.Spec.Replicas)+len(vol.Spec.Clients))
 	for _, rep := range vol.Spec.Replicas {
 		if rep.Address == "" {
@@ -685,7 +712,7 @@ func drbdResource(vol *miroirv1alpha1.MiroirVolume, localNode, localDisk string,
 		LocalNode:     localNode,
 		LocalDisk:     localDisk,
 		LocalDiskless: localDiskless,
-		Secret:        vol.Spec.DRBD.SharedSecret,
+		Secret:        secret,
 		// Latched failed: render adjust --skip-disk so the failing disk is
 		// not re-attached. Read from prior status, so it lags the detach by
 		// one reconcile. Cleared by a replica re-add (removal drops the slot).

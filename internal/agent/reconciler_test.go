@@ -17,6 +17,7 @@ limitations under the License.
 package agent
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -29,6 +30,7 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -41,6 +43,7 @@ import (
 	"github.com/home-operations/miroir/internal/backend"
 	"github.com/home-operations/miroir/internal/constants"
 	"github.com/home-operations/miroir/internal/drbd"
+	"github.com/home-operations/miroir/internal/peersecret"
 )
 
 // Pool names used across this package's tests.
@@ -1779,7 +1782,7 @@ func TestFastPathMissesOnPeerDiskStateChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.storeRealized(v.Generation, volPvc1, st, true)
+	r.storeRealized(volPvc1, realizedState{generation: v.Generation, status: st, replicated: true})
 	got := &miroirv1alpha1.MiroirVolume{}
 	if err := r.Get(t.Context(), types.NamespacedName{Name: volPvc1}, got); err != nil {
 		t.Fatal(err)
@@ -1808,7 +1811,7 @@ func TestFastPathMissesOnPeerDiskStateChange(t *testing.T) {
 func TestDrbdResourceBitmapGranularity(t *testing.T) {
 	v := vol(volPvc1, nodeA, nodeB)
 	v.Spec.DRBD = &miroirv1alpha1.DRBDSpec{Port: 7000, BitmapGranularityBytes: 65536}
-	r := drbdResource(v, nodeA, "/dev/vg/pvc-1", 1000, false, 0)
+	r := drbdResource(v, nodeA, "/dev/vg/pvc-1", "", 1000, false, 0)
 	if r.BitmapGranularityBytes != 65536 {
 		t.Fatalf("granularity = %d, want 65536", r.BitmapGranularityBytes)
 	}
@@ -1826,10 +1829,10 @@ func TestDrbdResourceClientDiscardGranularity(t *testing.T) {
 		nodeB: {DiscardGranularityBytes: 16384},  // zvol block
 	}
 
-	if r := drbdResource(v, nodeC, "", 1000, true, 0); r.ClientDiscardGranularityBytes != 262144 {
+	if r := drbdResource(v, nodeC, "", "", 1000, true, 0); r.ClientDiscardGranularityBytes != 262144 {
 		t.Fatalf("client granularity = %d, want max(peers) 262144", r.ClientDiscardGranularityBytes)
 	}
-	if r := drbdResource(v, nodeA, "/dev/vg/pvc-1", 1000, false, 262144); r.ClientDiscardGranularityBytes != 0 {
+	if r := drbdResource(v, nodeA, "/dev/vg/pvc-1", "", 1000, false, 262144); r.ClientDiscardGranularityBytes != 0 {
 		t.Fatalf("a replica must not advertise a client granularity, got %d", r.ClientDiscardGranularityBytes)
 	}
 }
@@ -1987,7 +1990,7 @@ func TestFastPathMissesOnPrimaryWithoutActivatedLatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.storeRealized(v.Generation, volPvc1, st, true)
+	r.storeRealized(volPvc1, realizedState{generation: v.Generation, status: st, replicated: true})
 
 	reconcile(t, r, volPvc1)
 
@@ -1997,6 +2000,86 @@ func TestFastPathMissesOnPrimaryWithoutActivatedLatch(t *testing.T) {
 	}
 	if !got.Status.Activated {
 		t.Fatal("the full pipeline must run and latch Activated for a Primary leg")
+	}
+}
+
+// clusterKey is a Source with a loaded key.
+func clusterKey(t *testing.T) *peersecret.Source {
+	t.Helper()
+	name := types.NamespacedName{Namespace: "miroir-system", Name: "miroir-drbd-key"}
+	return &peersecret.Source{
+		Secret: name,
+		Reader: fake.NewClientBuilder().WithObjects(&corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Namespace: name.Namespace, Name: name.Name},
+			Data:       map[string][]byte{"key": bytes.Repeat([]byte{1}, 32)},
+		}).Build(),
+	}
+}
+
+// A volume with a derived secret must never be configured without one: an
+// agent that lacks the key fails the pass and leaves DRBD alone. With the
+// key, a changed secret must not hide behind the fast path.
+func TestReconcileDerivedSecret(t *testing.T) {
+	v := vol(volPvc1, nodeA, nodeB)
+	v.Spec.QuorumPolicy = miroirv1alpha1.QuorumLastManStanding
+	v.Spec.DRBD = &miroirv1alpha1.DRBDSpec{Port: 7000, DerivedSecret: true}
+	v.Spec.Replicas[0].Address = addrA
+	v.Spec.Replicas[1].NodeID = 1
+	v.Spec.Replicas[1].Address = addrB
+	v.Status.PerNode = map[string]miroirv1alpha1.ReplicaStatus{
+		nodeA: {DeviceCreated: true, SizeBytes: 1 << 30},
+		nodeB: {DeviceCreated: true, SizeBytes: 1 << 30, DiskState: diskStateUpToDate, Connected: true},
+	}
+	fe := &fakeDRBDExec{statusJSON: `[{"name":"` + volPvc1 + `","role":"Secondary",
+		"devices":[{"disk-state":"` + diskStateUpToDate + `"}],
+		"connections":[{"peer-node-id":1,"connection-state":"Connected",
+			"peer_devices":[{"peer-disk-state":"` + diskStateUpToDate + `"}]}]}]`}
+	c := fake.NewClientBuilder().WithScheme(newScheme(t)).
+		WithObjects(v).
+		WithStatusSubresource(&miroirv1alpha1.MiroirVolume{}).
+		Build()
+	stateDir := t.TempDir()
+	fb := newFakeBackend()
+	fb.created[volPvc1] = 1 << 30
+	r := &VolumeReconciler{
+		Client: c, NodeName: nodeA, Pools: poolsOf(fb),
+		DRBD: &drbd.Driver{StateDir: stateDir, Exec: fe.run, Mknod: func(string, uint32, int) error { return nil }},
+	}
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: volPvc1}}
+	resFile := filepath.Join(stateDir, volPvc1+".res")
+
+	if _, err := r.Reconcile(t.Context(), req); err == nil {
+		t.Fatal("a pass without the cluster key must fail")
+	}
+	fe.notCalledWith(t, "drbdadm adjust")
+	if res, err := os.ReadFile(resFile); err == nil && strings.Contains(string(res), "connection-mesh") {
+		t.Fatalf("config rendered without the cluster key:\n%s", res)
+	}
+
+	r.ClusterKey = clusterKey(t)
+	reconcile(t, r, volPvc1)
+	res, err := os.ReadFile(resFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := peersecret.Derive(bytes.Repeat([]byte{1}, 32), volPvc1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(res), fmt.Sprintf("shared-secret %q;", want)) {
+		t.Fatalf("derived secret not rendered:\n%s", res)
+	}
+
+	got := &miroirv1alpha1.MiroirVolume{}
+	if err := c.Get(t.Context(), req.NamespacedName, got); err != nil {
+		t.Fatal(err)
+	}
+	if done, _ := r.fastPath(t.Context(), got, false); !done {
+		t.Fatal("a settled volume must take the fast path")
+	}
+	r.remember(volPvc1, func(m *volumeMemory) { m.realized.secret = "replaced" })
+	if done, _ := r.fastPath(t.Context(), got, false); done {
+		t.Fatal("a changed secret must take the full pipeline")
 	}
 }
 
@@ -2115,7 +2198,7 @@ func TestFastPathMissesOnPeerReportedSplitBrain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.storeRealized(v.Generation, volPvc1, st, true)
+	r.storeRealized(volPvc1, realizedState{generation: v.Generation, status: st, replicated: true})
 
 	reconcile(t, r, volPvc1)
 	fe.calledWith(t, "drbdadm connect --discard-my-data pvc-1")

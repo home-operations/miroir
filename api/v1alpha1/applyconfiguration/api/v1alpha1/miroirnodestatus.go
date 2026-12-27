@@ -41,6 +41,13 @@ type MiroirNodeStatusApplyConfiguration struct {
 	// utils ship in the agent image, so this varies per agent rollout
 	// rather than per host.
 	DRBDUtilsVersion *string `json:"drbdUtilsVersion,omitempty"`
+	// DRBDKeyID identifies the cluster key this node's agent derives peer
+	// secrets from; it reveals nothing about the key. Empty when the agent
+	// holds no key. The controller sets a volume's spec.drbd.derivedSecret
+	// only when every storage node reports the same ID, because legs with
+	// different keys cannot connect. An agent too old to know the field
+	// drops it on its next publish.
+	DRBDKeyID *string `json:"drbdKeyID,omitempty"`
 	// ObservedAt is when these figures were last sampled; the controller
 	// ignores stats older than a few poll intervals as unknown.
 	ObservedAt *v1.Time `json:"observedAt,omitempty"`
@@ -81,6 +88,14 @@ func (b *MiroirNodeStatusApplyConfiguration) WithDRBDVersion(value string) *Miro
 // If called multiple times, the DRBDUtilsVersion field is set to the value of the last call.
 func (b *MiroirNodeStatusApplyConfiguration) WithDRBDUtilsVersion(value string) *MiroirNodeStatusApplyConfiguration {
 	b.DRBDUtilsVersion = &value
+	return b
+}
+
+// WithDRBDKeyID sets the DRBDKeyID field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the DRBDKeyID field is set to the value of the last call.
+func (b *MiroirNodeStatusApplyConfiguration) WithDRBDKeyID(value string) *MiroirNodeStatusApplyConfiguration {
+	b.DRBDKeyID = &value
 	return b
 }
 

@@ -47,6 +47,9 @@ var schemaYAML = typed.YAMLObject(`types:
     - name: bitmapGranularityBytes
       type:
         scalar: numeric
+    - name: derivedSecret
+      type:
+        scalar: boolean
     - name: port
       type:
         scalar: numeric
@@ -205,6 +208,9 @@ var schemaYAML = typed.YAMLObject(`types:
           elementType:
             namedType: io.k8s.apimachinery.pkg.apis.meta.v1.Condition
           elementRelationship: atomic
+    - name: drbdKeyID
+      type:
+        scalar: string
     - name: drbdUtilsVersion
       type:
         scalar: string

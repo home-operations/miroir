@@ -277,6 +277,15 @@ spec:
                   - type
                   type: object
                 type: array
+              drbdKeyID:
+                description: |-
+                  DRBDKeyID identifies the cluster key this node's agent derives peer
+                  secrets from; it reveals nothing about the key. Empty when the agent
+                  holds no key. The controller sets a volume's spec.drbd.derivedSecret
+                  only when every storage node reports the same ID, because legs with
+                  different keys cannot connect. An agent too old to know the field
+                  drops it on its next publish.
+                type: string
               drbdUtilsVersion:
                 description: |-
                   DRBDUtilsVersion is the drbd-utils userland version the agent

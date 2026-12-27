@@ -77,6 +77,7 @@ spec:
             - --auto-evict-after={{ . }}
             {{- end }}
             - --drbd-port-base={{ .Values.drbd.portBase }}
+            - --drbd-key-secret={{ include "miroir.drbdKeySecretName" . }}
             {{- if .Values.gateway.enabled }}
             - --gateway-image={{ include "miroir.gatewayImage" . }}
             - --gateway-service-account={{ include "miroir.gatewayName" . }}

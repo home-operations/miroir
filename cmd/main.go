@@ -45,6 +45,7 @@ import (
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
@@ -68,6 +69,7 @@ import (
 	"github.com/home-operations/miroir/internal/gateway"
 	"github.com/home-operations/miroir/internal/membership"
 	"github.com/home-operations/miroir/internal/nodemap"
+	"github.com/home-operations/miroir/internal/peersecret"
 	"github.com/home-operations/miroir/internal/topology"
 )
 
@@ -133,6 +135,30 @@ func setupMembership(mgr ctrl.Manager, nodes nodemap.Source, autoTieBreaker bool
 	tb := &membership.TieBreakerReconciler{Client: mgr.GetClient(), Nodes: nodes}
 	if err := tb.SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("tie-breaker reconciler: %w", err)
+	}
+	return nil
+}
+
+// setupPeerSecret registers what keeps DRBD peer secrets out of the volume
+// specs: the keeper of the cluster key, and the reconciler that moves
+// existing volumes to it. Skipped when no key Secret is configured: new
+// volumes then get their secret in the spec, because no agent reports a key.
+func setupPeerSecret(mgr ctrl.Manager, secret types.NamespacedName) error {
+	if secret.Name == "" {
+		return nil
+	}
+	if secret.Namespace == "" {
+		return errors.New("--drbd-key-secret requires --namespace (or POD_NAMESPACE)")
+	}
+	if err := mgr.Add(&peersecret.Keeper{
+		Client: mgr.GetClient(),
+		Reader: mgr.GetAPIReader(),
+		Secret: secret,
+	}); err != nil {
+		return fmt.Errorf("cluster key keeper: %w", err)
+	}
+	if err := (&membership.PeerSecretReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("peer secret reconciler: %w", err)
 	}
 	return nil
 }
@@ -329,6 +355,7 @@ type options struct {
 	leaderElectionID string
 	leaderElectionNS string
 	podNamespace     string
+	drbdKeySecret    string
 	gatewayImage     string
 	gatewaySA        string
 	gatewayResources string
@@ -344,6 +371,11 @@ type options struct {
 	volumeName  string
 	exportDir   string
 	ganeshaConf string
+}
+
+// clusterKey locates the Secret with the cluster key.
+func (o options) clusterKey() types.NamespacedName {
+	return types.NamespacedName{Namespace: o.podNamespace, Name: o.drbdKeySecret}
 }
 
 func parseFlags() (options, zap.Options) {
@@ -377,7 +409,11 @@ func parseFlags() (options, zap.Options) {
 	flag.StringVar(&o.leaderElectionNS, "leader-election-namespace", "",
 		"leader-election Lease namespace; empty auto-detects the pod's namespace in-cluster (controller)")
 	flag.StringVar(&o.podNamespace, "namespace", os.Getenv("POD_NAMESPACE"),
-		"the controller's own namespace, where per-RWX-volume gateway workloads are created (controller)")
+		"the pod's own namespace, which holds the per-RWX-volume gateway workloads and the "+
+			"--drbd-key-secret (controller, agent)")
+	flag.StringVar(&o.drbdKeySecret, "drbd-key-secret", "",
+		"Secret with the cluster key that DRBD peer secrets derive from; the controller creates it when "+
+			"missing; empty keeps the secrets in the volume specs (controller, agent)")
 	flag.StringVar(&o.gatewayImage, "gateway-image", "",
 		"container image for per-RWX-volume NFS gateway pods; empty disables RWX (controller)")
 	flag.StringVar(&o.gatewaySA, "gateway-service-account", "",
@@ -543,6 +579,9 @@ func setupController(mgr ctrl.Manager, o options, identity *csi.Identity) error 
 	if err := setupMembership(mgr, nodes, o.autoTieBreaker, o.autoDiskfulAfter, o.autoEvictAfter); err != nil {
 		return fmt.Errorf("unable to set up membership reconcilers: %w", err)
 	}
+	if err := setupPeerSecret(mgr, o.clusterKey()); err != nil {
+		return fmt.Errorf("unable to set up peer secrets: %w", err)
+	}
 	if err := setupTopology(mgr); err != nil {
 		return fmt.Errorf("unable to set up topology reconcilers: %w", err)
 	}
@@ -684,11 +723,13 @@ func setupAgent(mgr ctrl.Manager, o options, identity *csi.Identity, stop contex
 			}
 		}
 	}
+	clusterKey := &peersecret.Source{Reader: mgr.GetAPIReader(), Secret: o.clusterKey()}
 	reconciler := &agent.VolumeReconciler{
 		Client:     mgr.GetClient(),
 		NodeName:   o.nodeName,
 		Pools:      pools,
 		DRBD:       drbdDriver,
+		ClusterKey: clusterKey,
 		DRBDEvents: drbdEvents,
 		Workers:    o.volumeWorkers,
 		Recorder:   mgr.GetEventRecorder("miroir-agent"),
@@ -739,6 +780,7 @@ func setupAgent(mgr ctrl.Manager, o options, identity *csi.Identity, stop contex
 		Recorder:         mgr.GetEventRecorder("miroir-agent"),
 		DRBDVersion:      drbdKernel,
 		DRBDUtilsVersion: drbdUtils,
+		ClusterKey:       clusterKey,
 	}); err != nil {
 		return hooks, fmt.Errorf("unable to add pool stats publisher: %w", err)
 	}

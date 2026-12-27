@@ -162,6 +162,14 @@ type MiroirNodeStatus struct {
 	// rather than per host.
 	// +optional
 	DRBDUtilsVersion string `json:"drbdUtilsVersion,omitempty"`
+	// DRBDKeyID identifies the cluster key this node's agent derives peer
+	// secrets from; it reveals nothing about the key. Empty when the agent
+	// holds no key. The controller sets a volume's spec.drbd.derivedSecret
+	// only when every storage node reports the same ID, because legs with
+	// different keys cannot connect. An agent too old to know the field
+	// drops it on its next publish.
+	// +optional
+	DRBDKeyID string `json:"drbdKeyID,omitempty"`
 	// ObservedAt is when these figures were last sampled; the controller
 	// ignores stats older than a few poll intervals as unknown.
 	// +optional

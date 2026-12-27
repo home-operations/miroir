@@ -129,6 +129,9 @@ Resource names. All derive from fullname so nameOverride / fullnameOverride flow
 {{- define "miroir.drbdConfigName" -}}
 {{- printf "%s-drbd-conf" (include "miroir.fullname" .) -}}
 {{- end -}}
+{{- define "miroir.drbdKeySecretName" -}}
+{{- printf "%s-drbd-key" (include "miroir.fullname" .) -}}
+{{- end -}}
 {{- define "miroir.uninstallServiceAccountName" -}}
 {{- printf "%s-uninstall" (include "miroir.fullname" .) -}}
 {{- end -}}

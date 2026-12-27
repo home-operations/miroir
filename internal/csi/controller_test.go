@@ -545,6 +545,61 @@ func TestCreateVolumeReplicated(t *testing.T) {
 	}
 }
 
+// The peer secret stays out of the spec, but only once all agents can
+// derive it.
+func TestCreateVolumePeerSecret(t *testing.T) {
+	const volName = "pvc-secret"
+	storageNode := func(name, keyID string) *miroirv1alpha1.MiroirNode {
+		return &miroirv1alpha1.MiroirNode{
+			ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec: miroirv1alpha1.MiroirNodeSpec{Pools: []miroirv1alpha1.MiroirNodePool{
+				{Name: miroirv1alpha1.DefaultPoolName, LVMThin: &miroirv1alpha1.LVMThinPool{}},
+			}},
+			Status: miroirv1alpha1.MiroirNodeStatus{DRBDKeyID: keyID},
+		}
+	}
+	for _, tt := range []struct {
+		name    string
+		keyID   string
+		derived bool
+	}{
+		{name: "derived when all agents hold the key", keyID: "id-1", derived: true},
+		{name: "in the spec while an agent does not"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := &Controller{
+				Client: interceptor.NewClient(readyOnGet(newScheme(t), nodeObj(nodeA, addrA),
+					nodeObj(nodeB, "192.168.1.42"), storageNode(nodeA, "id-1"), storageNode(nodeB, tt.keyID)),
+					interceptor.Funcs{Create: func(ctx context.Context, c client.WithWatch,
+						obj client.Object, opts ...client.CreateOption) error {
+						co := (&client.CreateOptions{}).ApplyOptions(opts)
+						if co.FieldValidation != metav1.FieldValidationStrict {
+							t.Errorf("fieldValidation = %q; an outdated CRD would drop derivedSecret", co.FieldValidation)
+						}
+						return c.Create(ctx, obj, opts...)
+					}}),
+				Nodes:            testNodes,
+				ProvisionTimeout: 2 * time.Second,
+			}
+			if _, err := c.CreateVolume(t.Context(), &csi.CreateVolumeRequest{
+				Name:               volName,
+				VolumeCapabilities: volCaps(),
+				Parameters:         map[string]string{constants.ParamReplicas: "2"},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			vol := &miroirv1alpha1.MiroirVolume{}
+			if err := c.Client.Get(t.Context(), types.NamespacedName{Name: volName}, vol); err != nil {
+				t.Fatal(err)
+			}
+			d := vol.Spec.DRBD
+			if d.DerivedSecret != tt.derived || (len(d.SharedSecret) == 48) == tt.derived {
+				t.Fatalf("derivedSecret = %v with a %d-character sharedSecret", d.DerivedSecret, len(d.SharedSecret))
+			}
+		})
+	}
+}
+
 // A node map address override pins that replica's endpoint; a node without
 // one still falls back to its InternalIP — both can appear in one volume.
 func TestCreateVolumeReplicatedAddressOverride(t *testing.T) {

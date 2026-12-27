@@ -583,3 +583,10 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].args
           content: --gateway-resources={"limits":{"memory":"1Gi"},"requests":{"cpu":"50m","memory":"128Mi"}}
+
+  - it: names the cluster key Secret
+    documentIndex: 0
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --drbd-key-secret=miroir-drbd-key

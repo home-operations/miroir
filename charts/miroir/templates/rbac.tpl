@@ -235,3 +235,65 @@ subjects:
     name: {{ include "miroir.gatewayName" . }}
     namespace: {{ .Release.Namespace }}
 {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "miroir.controllerName" . }}-drbd-key
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "miroir.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: [{{ include "miroir.drbdKeySecretName" . | quote }}]
+    verbs: ["get"]
+  {{- /* RBAC cannot restrict create to a resource name. */}}
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "miroir.controllerName" . }}-drbd-key
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "miroir.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "miroir.controllerName" . }}-drbd-key
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "miroir.controllerName" . }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "miroir.agentName" . }}-drbd-key
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "miroir.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: [{{ include "miroir.drbdKeySecretName" . | quote }}]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "miroir.agentName" . }}-drbd-key
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "miroir.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "miroir.agentName" . }}-drbd-key
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "miroir.agentName" . }}
+    namespace: {{ .Release.Namespace }}
