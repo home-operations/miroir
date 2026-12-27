@@ -315,26 +315,26 @@ url = "https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellche
 url_api = "https://api.github.com/repos/koalaman/shellcheck/releases/assets/825569010"
 
 [[tools.talos]]
-version = "1.14.9"
+version = "1.15.0"
 backend = "aqua:siderolabs/talos"
-specifiers = ["1.14.9"]
+specifiers = ["1.15.0"]
 
 [tools.talos."platforms.linux-arm64"]
-checksum = "sha256:e75450661b8c3a814272feebb73c206abe6c35a6a14e7ae2411ba0acef835129"
-url = "https://github.com/siderolabs/talos/releases/download/v1.14.9/talosctl-linux-arm64"
-url_api = "https://api.github.com/repos/siderolabs/talos/releases/assets/921321062"
+checksum = "sha256:039f7b831dabb96a7811d9e7330a974e9cbf16d6e6f81406a54b1a47ec146399"
+url = "https://github.com/siderolabs/talos/releases/download/v1.15.0/talosctl-linux-arm64"
+url_api = "https://api.github.com/repos/siderolabs/talos/releases/assets/927952077"
 provenance = "cosign"
 
 [tools.talos."platforms.linux-x64"]
-checksum = "sha256:08a909d44f01b9e808734cef4d06c8968b98c4518af2a26f98bcbd21c7e112f8"
-url = "https://github.com/siderolabs/talos/releases/download/v1.14.9/talosctl-linux-amd64"
-url_api = "https://api.github.com/repos/siderolabs/talos/releases/assets/921321059"
+checksum = "sha256:609de34d0484df86edd70c75b6718e5de7260f11ca7b55cd68bc629d8fccd8da"
+url = "https://github.com/siderolabs/talos/releases/download/v1.15.0/talosctl-linux-amd64"
+url_api = "https://api.github.com/repos/siderolabs/talos/releases/assets/927952055"
 provenance = "cosign"
 
 [tools.talos."platforms.macos-arm64"]
-checksum = "sha256:2a2452656e27e021e347b5b71c36710c59ec660c0d9cd342125d0b89df9b83ea"
-url = "https://github.com/siderolabs/talos/releases/download/v1.14.9/talosctl-darwin-arm64"
-url_api = "https://api.github.com/repos/siderolabs/talos/releases/assets/921321145"
+checksum = "sha256:09128abdc02211ad46ff4061fddb35e677f899b01cb4d27eb88029a0a9fe88e6"
+url = "https://github.com/siderolabs/talos/releases/download/v1.15.0/talosctl-darwin-arm64"
+url_api = "https://api.github.com/repos/siderolabs/talos/releases/assets/927952098"
 provenance = "cosign"
 
 [[tools.yq]]
