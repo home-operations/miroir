@@ -88,11 +88,16 @@ ENTRYPOINT ["/usr/local/bin/miroir"]
 # nfs-kernel-server / nfsd module) so it works on Talos, where the export
 # node needs no in-kernel NFS server. The VFS FSAL serves a plain mounted
 # directory. Binary entrypoint unchanged; the pod runs --mode=gateway.
+# Ganesha comes from backports: trixie's 6.5 answers GET_DIR_DELEGATION, which
+# Linux 6.19+ clients send, with OP_ILLEGAL, and the client fails the directory
+# access with EREMOTEIO (nfs-ganesha/nfs-ganesha#1385).
 FROM agent AS gateway
-RUN apt-get update -qq && \
+RUN echo "deb http://deb.debian.org/debian trixie-backports main" \
+      > /etc/apt/sources.list.d/backports.list && \
+    apt-get update -qq && \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    nfs-ganesha \
-    nfs-ganesha-vfs && \
+    nfs-ganesha/trixie-backports \
+    nfs-ganesha-vfs/trixie-backports && \
     # Docker synthesizes this link at runtime, but containerd expects it in
     # the image. The VFS FSAL cannot discover mounted exports without it.
     ln -sf /proc/mounts /etc/mtab && \
