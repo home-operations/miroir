@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.12.18](https://github.com/home-operations/miroir/compare/0.12.17...0.12.18) (2027-01-02)
+
+
+### Miscellaneous Chores
+
+* **github-action:** update action jdx/mise-action (v5.7.0 → v5.7.1) ([#781](https://github.com/home-operations/miroir/issues/781)) ([d7ffc0d](https://github.com/home-operations/miroir/commit/d7ffc0dd71e1da773958d41a88a29bade1c04777))
+* **github-action:** update action jdx/mise-action (v5.7.1 → v5.8.0) ([#786](https://github.com/home-operations/miroir/issues/786)) ([24bd088](https://github.com/home-operations/miroir/commit/24bd0888e2c7542337cdb9b78f44c25a4a990abc))
+* **github-action:** update action zizmorcore/zizmor-action (v0.9.2 → v0.10.0) ([#792](https://github.com/home-operations/miroir/issues/792)) ([6b8f154](https://github.com/home-operations/miroir/commit/6b8f1543a185cc52e0488af75c1dee4176627a58))
+* **go:** update module github.com/onsi/ginkgo/v2 (v2.40.4 → v2.41.0) ([#777](https://github.com/home-operations/miroir/issues/777)) ([f36e1c5](https://github.com/home-operations/miroir/commit/f36e1c5aa045170a66eeabdcb51fb059406b5415))
+* **go:** update module github.com/onsi/ginkgo/v2 (v2.41.0 → v2.41.1) ([#782](https://github.com/home-operations/miroir/issues/782)) ([398361b](https://github.com/home-operations/miroir/commit/398361bd07a8af33ea38b35e3fe4302ddd145e3c))
+* **go:** update module github.com/onsi/ginkgo/v2 (v2.41.1 → v2.41.2) ([#790](https://github.com/home-operations/miroir/issues/790)) ([57bce71](https://github.com/home-operations/miroir/commit/57bce71419e4d88ad4f3de8ebc9f510dd7656dc0))
+* **go:** update module k8s.io/utils (0fdc4ec → df350c7) ([#780](https://github.com/home-operations/miroir/issues/780)) ([21938d1](https://github.com/home-operations/miroir/commit/21938d1e3a2179c2c422c913bf52e141ad563a60))
+* **mise:** update tool github:oxc-project/oxc (0.84.0 → 0.85.0) ([#785](https://github.com/home-operations/miroir/issues/785)) ([3f7baec](https://github.com/home-operations/miroir/commit/3f7baec16b1bbad3e25cf4f06778a5d86243d380))
+* **mise:** update tool pnpm (12.30.1 → 12.31.0) ([#778](https://github.com/home-operations/miroir/issues/778)) ([ea11459](https://github.com/home-operations/miroir/commit/ea114593ac83f09e75539cae7e71ee841fdd5db0))
+* **mise:** update tool zizmor (1.33.1 → 1.34.0) ([#791](https://github.com/home-operations/miroir/issues/791)) ([3b7a545](https://github.com/home-operations/miroir/commit/3b7a54512e5a1b802ead8df8917b0400caebbf45))
+* **npm:** update dependency astro (7.5.3 → 7.5.4) ([#783](https://github.com/home-operations/miroir/issues/783)) ([efe0308](https://github.com/home-operations/miroir/commit/efe030899fd55dc64894a5591b0a3dbae4c5b27e))
+* **npm:** update dependency astro (7.5.4 → 7.5.5) ([#784](https://github.com/home-operations/miroir/issues/784)) ([6142fbe](https://github.com/home-operations/miroir/commit/6142fbe43d17c3b0c6561a72de865da48ce264ee))
+* **npm:** update dependency astro (7.5.5 → 7.5.7) ([#789](https://github.com/home-operations/miroir/issues/789)) ([9be013b](https://github.com/home-operations/miroir/commit/9be013b8e5ed525824707cb69f64950fbc63d5c5))
+* **npm:** update dependency astro (7.5.7 → 7.5.8) ([#793](https://github.com/home-operations/miroir/issues/793)) ([60c3d42](https://github.com/home-operations/miroir/commit/60c3d42883ef0fce2ad7c3d9a818d522d83a22cf))
+* **npm:** update dependency starlight-links-validator (0.27.2 → 0.28.1) ([#787](https://github.com/home-operations/miroir/issues/787)) ([e994841](https://github.com/home-operations/miroir/commit/e9948413294dd6b039683104317e1fe4f072b3d8))
+
 ## [0.12.17](https://github.com/home-operations/miroir/compare/0.12.16...0.12.17) (2026-12-27)
 
 
